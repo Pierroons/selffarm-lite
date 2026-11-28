@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-import os
 import random
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import selffarm_env
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
@@ -24,7 +24,7 @@ def _demo_only():
     - SELFFARM_ENV=demo → autorisé (instance publique selffarm.my-self.fr)
     - SELFFARM_ENV=dev / prod / perso → 404 (vraies données utilisateur)
     """
-    if os.environ.get("SELFFARM_ENV", "prod") != "demo":
+    if not selffarm_env.est_demo():
         raise HTTPException(
             status_code=404,
             detail="Endpoint démo désactivé en environnement de production. "

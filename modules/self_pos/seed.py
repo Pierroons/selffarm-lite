@@ -11,9 +11,9 @@
 from __future__ import annotations
 
 import logging
-import os
 from datetime import date, timedelta
 
+import selffarm_env
 from self_agri_book.storage import _conn, init_db
 
 log = logging.getLogger(__name__)
@@ -168,7 +168,7 @@ def seed_demo_activity() -> int:
 
 def seed_demo_if_needed() -> None:
     """En mode démo uniquement : catalogue + activité de démo (idempotent)."""
-    if os.environ.get("SELFFARM_ENV", "prod") != "demo":
+    if not selffarm_env.est_demo():
         return
     seed_if_empty()
     seed_demo_activity()
@@ -178,7 +178,7 @@ def reset_demo_activity() -> int:
     """Bac à sable : efface l'activité POS (sessions/ventes/chargements/résidus)
     et régénère les marchés d'exemple. Mode démo STRICT (no-op sinon).
     Le catalogue produits est préservé. Retourne le nb de marchés régénérés."""
-    if os.environ.get("SELFFARM_ENV", "prod") != "demo":
+    if not selffarm_env.est_demo():
         return 0
     init_db()
     with _conn() as c:

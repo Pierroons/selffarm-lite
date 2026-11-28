@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from pathlib import Path
 
 import anyio
+import selffarm_env
 import yaml
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
@@ -96,7 +96,7 @@ def _libelles_locaux() -> dict:
 
 
 def _perso_env() -> bool:
-    return os.environ.get("SELFFARM_ENV", "prod").lower() == "perso"
+    return selffarm_env.est_perso()
 
 
 def _is_private_scenario(slug: str) -> bool:

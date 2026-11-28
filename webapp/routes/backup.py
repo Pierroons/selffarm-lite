@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import logging
-import os
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+import selffarm_env
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
@@ -26,7 +26,7 @@ _TAILLE_MAX_ARCHIVE = 200 * 1024 * 1024
 
 
 def _is_demo() -> bool:
-    return os.environ.get("SELFFARM_ENV", "prod") == "demo"
+    return selffarm_env.est_demo()
 
 
 def _block_in_demo():

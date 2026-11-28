@@ -18,11 +18,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+import selffarm_env
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
@@ -81,7 +81,7 @@ async def pos_index(request: Request):
         request.query_params.get("embed") == "1"
         or request.cookies.get("pos_embed") == "1"
     )
-    if os.environ.get("SELFFARM_ENV", "prod") == "demo" and not embed:
+    if selffarm_env.est_demo() and not embed:
         return RedirectResponse("/pos/demo", status_code=302)
     seed_if_empty()  # idempotent — première visite seed le catalogue
     from self_agri_book.exploitation import get_exploitation

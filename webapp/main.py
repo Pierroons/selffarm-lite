@@ -26,6 +26,7 @@ BASE_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(BASE_DIR / "modules"))
 sys.path.insert(0, str(BASE_DIR))
 
+import selffarm_env
 from self_agri_book.exploitation import get_exploitation, is_onboarding_done
 
 from webapp import __version__, modules_catalog
@@ -80,7 +81,7 @@ modules_route_router = modules_routes.router
 # Variable d'environnement injectée comme global Jinja2 (visible dans tous templates)
 # - 'prod' (défaut) : pas de bandeau, comportement normal
 # - 'dev'           : bandeau orange "ENV DEV — données purgeables"
-ENV_NAME = os.environ.get("SELFFARM_ENV", "prod")
+ENV_NAME = selffarm_env.mode()
 
 
 def _fmt_eur(value) -> str:
