@@ -25,8 +25,14 @@ exports/
 
 # YAML hypothèses persos (PII — adresse, nom complet, chiffres réels d'installation)
 # Garder uniquement hypotheses-demo-publique.yaml (anonymisé Marie DUPONT Dordogne)
-examples/hypotheses-pierroons*.yaml
-examples/hypotheses-perso*.yaml
+# LA règle est celle de l'application (webapp/routes/dnja.py) : un nom qui porte un des
+# deux motifs N'IMPORTE OÙ, sans égard à la casse, est privé. Les quatre couches — ici,
+# .dockerignore, scripts/deploy.sh et la route — doivent couvrir le MÊME ensemble : elles
+# en couvraient trois (préfixe ici, suffixe chez Docker, sous-chaîne dans la route), et un
+# nom caché par l'application pouvait être suivi par git. webapp/tests/test_filtre_prive.py
+# les confronte nom par nom.
+examples/*[pP][iI][eE][rR][rR][oO][oO][nN][sS]*
+examples/*[pP][eE][rR][sS][oO]*
 # Libellés et comparaison par défaut des scénarios : ils décrivent une
 # exploitation réelle, ils restent sur la machine. Format : le .exemple à côté.
 examples/libelles.local.json

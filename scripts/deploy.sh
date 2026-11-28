@@ -92,7 +92,7 @@ ssh -t "$REMOTE" "
   sudo systemd-run --quiet --collect --unit=selffarm-relock --on-active=20min '$IMMUT' lock
   trap 'trap \"\" INT TERM HUP QUIT; sudo \"$IMMUT\" lock && sudo systemctl stop selffarm-relock.timer' EXIT
   sudo '$IMMUT' unlock
-  sudo rsync -a --delete --exclude=/data --exclude=.venv --exclude='*.egg-info' --exclude=__pycache__ --exclude=.git --filter='hide _perso' --filter='hide hypotheses-pierroons*' --filter='hide hypotheses-perso*' '$STAGE/' '$PROD/'
+  sudo rsync -a --delete --exclude=/data --exclude=.venv --exclude='*.egg-info' --exclude=__pycache__ --exclude=.git --filter='hide _perso' --filter='hide /examples/*[pP][iI][eE][rR][rR][oO][oO][nN][sS]*' --filter='hide /examples/*[pP][eE][rR][sS][oO]*' '$STAGE/' '$PROD/'
   sudo chown -R www-data:www-data '$PROD'
   # Le code ne suffit pas : un venv ne suit pas le depot de lui-meme (la prod a
   # tourne du 24/06 au 23/09/2026 avec starlette 0.52.1 et deux CVE HIGH). Il

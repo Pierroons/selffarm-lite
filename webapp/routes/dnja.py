@@ -35,6 +35,7 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 # que si SELFFARM_ENV=perso.
 _PRIVATE_SCENARIO_PATTERNS = ("pierroons", "perso")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_SLUG_MAX = 100
 
 # ── OPSEC : un libellé de scénario, et le couple comparé par défaut, décrivent
 # une exploitation réelle — sa filière, son dossier d'installation. Ils vivent
@@ -132,8 +133,12 @@ def _list_examples() -> list[dict]:
 
 def _load_example(slug: str) -> Hypotheses:
     # Garde-fou anti-traversal + OPSEC : pas de scénario nominatif hors perso.
-    if not _SLUG_RE.match(slug) or (not _perso_env() and _is_private_scenario(slug)):
-        raise HTTPException(404, f"Scénario introuvable : {slug}")
+    # Trois refus, et la liste (_list_examples) applique les mêmes : ce qui n'est pas listé
+    # n'est pas servi. Un nom hors « hypotheses-* » était invisible dans l'interface et rendu
+    # en 200 par son adresse ; un nom de plus de 250 caractères levait OSError (500).
+    if (not _SLUG_RE.match(slug) or len(slug) > _SLUG_MAX or not slug.startswith("hypotheses-")
+            or (not _perso_env() and _is_private_scenario(slug))):
+        raise HTTPException(404, "Scénario introuvable")
     path = EXAMPLES_DIR / f"{slug}.yaml"
     if not path.exists():
         raise HTTPException(404, f"Scénario introuvable : {slug}")
