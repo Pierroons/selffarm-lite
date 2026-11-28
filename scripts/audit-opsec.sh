@@ -170,6 +170,11 @@ note() { printf '  \033[33m•\033[0m %s\n' "$1"; }
 # trouvé » avec « pas pu chercher », et un motif refusé rend le même vert qu'un
 # dépôt propre. Une raison sociale avec une parenthèse, un nom terminé par une
 # barre inverse, un crochet ouvert : trois formes qui font sortir grep en 2.
+# ⚠️ `cherche` et tout `grep -q` se nourrissent par `<<< "$texte"` ou `< <(commande)`,
+# JAMAIS par un tube. Deux raisons, mesurées : dans un tube son `exit 2` ne quitte que le
+# sous-shell ; et `grep -q` s'arrêtant à la première correspondance, le producteur d'une
+# entrée de plus de 64 Kio est interrompu — sous `pipefail` le tube rend alors un échec,
+# lu « pas trouvé » quand grep a trouvé. Plus la fuite est tôt, plus sûrement elle passait.
 cherche() {                       # cherche <motif> ; lit stdin ; 0 = trouvé
   local m="$1" rc
   grep -qi -e "$m"; rc=$?
@@ -206,6 +211,13 @@ for m in "${MOTIFS[@]}"; do
     echo "  Un motif que grep refuse ne protège rien. Corrige $PATTERNS."
     exit 2
   fi
+  # Un motif qui correspond à la ligne VIDE signalerait tout texte vide — et une entrée
+  # donnée par `<<<` porte toujours au moins une ligne, même vide.
+  if grep -qi -e "$m" <<< ""; then
+    red "✗ Motif inutilisable : « $m » correspond à une ligne vide, donc à tout."
+    echo "  Corrige $PATTERNS."
+    exit 2
+  fi
 done
 
 # ── Allowlist : chemins écartés du grep de contenu ──────────────────────────
@@ -228,10 +240,10 @@ exclu() {
 # Une valeur qui porte un chemin absolu ou des coordonnées est une fuite quoi
 # qu'il arrive, même si aucun motif connu n'y figure.
 suspecte() {
-  printf '%s' "$1" | grep -qE '(/home/|/Users/|[A-Z]:\\|[0-9]+ deg [0-9]+)' && return 0
+  grep -qE '(/home/|/Users/|[A-Z]:\\|[0-9]+ deg [0-9]+)' <<< "$1" && return 0
   local m
   for m in "${MOTIFS[@]}"; do
-    printf '%s' "$1" | cherche "$m" && return 0
+    cherche "$m" <<< "$1" && return 0
   done
   return 1
 }
@@ -247,7 +259,7 @@ if [ "$MODE" = "message" ]; then
   # Ignorer les lignes de commentaire que git ajoute lui-même.
   CORPS=$(grep -v '^#' "$MSGFILE" 2>/dev/null || true)
   for m in "${MOTIFS[@]}"; do
-    if printf '%s' "$CORPS" | cherche "$m"; then
+    if cherche "$m" <<< "$CORPS"; then
       echo ""
       red "❌ COMMIT BLOQUÉ — le message contient « $m »."
       printf '%s' "$CORPS" | grep -i -e "$m" | head -3 | sed 's/^/     /'
@@ -365,7 +377,7 @@ if [ "$PAR_CIBLES" = "1" ]; then
     fi
     EXAMINES=$((EXAMINES + 1))
     for m in "${MOTIFS[@]}"; do
-      if contenu "$f" | cherche "$m"; then
+      if cherche "$m" < <(contenu "$f"); then
         warn "$f — contient « $m »"
         contenu "$f" | grep -in -e "$m" | head -2 | sed 's/^/       /'
         C2=1
@@ -577,9 +589,9 @@ if [ "$PAR_CIBLES" = "0" ]; then
         | sort -u)
       [ ${#BLOBS[@]} -eq 0 ] && continue
       for blob in "${BLOBS[@]}"; do
-        git -C "$ROOT" cat-file -p "$blob" 2>/dev/null | grep -qI . || continue
+        grep -qI . < <(git -C "$ROOT" cat-file -p "$blob" 2>/dev/null) || continue
         for m in "${MOTIFS[@]}"; do
-          if git -C "$ROOT" cat-file -p "$blob" 2>/dev/null | cherche "$m"; then
+          if cherche "$m" < <(git -C "$ROOT" cat-file -p "$blob" 2>/dev/null); then
             warn "$f — contient « $m » (blob ${blob:0:8})"; C5=1; break 2
           fi
         done
@@ -643,7 +655,7 @@ except Exception:
         C6=1; continue
       fi
       for m in "${MOTIFS[@]}"; do
-        if printf '%s' "$texte" | grep -qi -e "$m"; then
+        if grep -qi -e "$m" <<< "$texte"; then
           warn "$chemin — contient « $m » (blob ${blob:0:8})"
           C6=1; break
         fi
@@ -700,7 +712,7 @@ if [ "$PAR_CIBLES" = "0" ]; then
     else
       C7=0
       for m in "${MOTIFS[@]}"; do
-        if printf '%s' "$LIBRE" | grep -qi -e "$m"; then
+        if grep -qi -e "$m" <<< "$LIBRE"; then
           warn "« $m » dans une release, une issue ou la description de $DEPOT"
           warn "  → ces textes s'éditent sans réécriture : gh release edit / gh repo edit"
           C7=1

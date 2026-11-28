@@ -14,6 +14,7 @@ Le script est joué dans un dépôt jetable, avec son propre fichier de motifs.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -82,3 +83,46 @@ def test_une_plage_vide_ne_rend_pas_le_verdict_d_une_plage_lue(depot):
     assert "aucun commit dans le périmètre" in r.stdout
     assert "Rien à signaler" not in r.stdout, "zéro commit lu, et le verdict d'un audit complet"
     assert "Audit sans objet" in r.stdout or r.returncode != 0
+
+
+@pytest.mark.parametrize("mode", ["--staged", "--worktree"])
+def test_un_motif_en_tete_d_un_gros_fichier_est_vu(depot, mode):
+    """Le second mécanisme, sans aucun motif abîmé : la recherche s'arrête à la
+    première correspondance, et au-delà de la capacité d'un tube (64 Kio) le
+    producteur est interrompu — sous `pipefail`, le tube entier rendait alors un
+    échec, que le script lisait « pas trouvé » pendant que grep AVAIT trouvé.
+    Plus la fuite est tôt dans le fichier, plus sûrement elle passait."""
+    d, motifs, git = depot
+    (d / "gros.txt").write_text("ligne qui porte motif-temoin-zeta\n" + "remplissage sans rien\n" * 12000)
+    assert (d / "gros.txt").stat().st_size > 200_000
+    git("add", "-A")
+    r = _audit(d, motifs, mode)
+    assert r.returncode == 1, f"{mode} : rc={r.returncode}\n{r.stdout[-300:]}"
+    assert "gros.txt" in r.stdout
+
+
+def test_un_gros_message_dont_le_motif_est_en_tete_est_vu(depot, tmp_path):
+    d, motifs, _ = depot
+    message = tmp_path / "msg.txt"
+    message.write_text("sujet avec motif-temoin-zeta\n\n" + "corps sans rien de particulier\n" * 9000)
+    assert _audit(d, motifs, "--message", str(message)).returncode == 1
+
+
+@pytest.mark.parametrize("motif", ["a*", "x\\?", "^$"])
+def test_un_motif_qui_correspond_au_vide_est_refuse(depot, tmp_path, motif):
+    """Il signalerait tout texte vide : un message légitime serait bloqué."""
+    d, motifs, _ = depot
+    motifs.write_text(f"motif-temoin-zeta\n{motif}\n")
+    message = tmp_path / "msg.txt"
+    message.write_text("rien\n")
+    r = _audit(d, motifs, "--message", str(message))
+    assert r.returncode == 2 and "ligne vide" in r.stdout + r.stderr
+
+
+def test_aucune_recherche_n_est_nourrie_par_un_tube():
+    """Canari de forme : un tube vers la recherche rouvre les deux mécanismes à la
+    fois, et rien d'autre ne le dirait avant un fichier de plus de 64 Kio."""
+    source = (RACINE / "scripts" / "audit-opsec.sh").read_text(encoding="utf-8")
+    fautives = [l.strip() for l in source.splitlines()
+                if re.search(r"\|\s*(cherche\b|grep -q)", l) and not l.lstrip().startswith("#")]
+    assert not fautives, f"recherche nourrie par un tube : {fautives[:3]}"
