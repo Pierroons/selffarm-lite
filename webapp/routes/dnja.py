@@ -100,6 +100,11 @@ def _perso_env() -> bool:
     return selffarm_env.est_perso()
 
 
+def _nom_servable(slug: str) -> bool:
+    """Un nom que la liste montre ET que le chargeur accepte : une seule règle pour les deux."""
+    return bool(_SLUG_RE.match(slug)) and len(slug) <= _SLUG_MAX and slug.startswith("hypotheses-")
+
+
 def _is_private_scenario(slug: str) -> bool:
     s = slug.lower()
     return any(p in s for p in _PRIVATE_SCENARIO_PATTERNS)
@@ -124,6 +129,8 @@ def _list_examples() -> list[dict]:
             labels[str(slug)] = (str(valeur.get("label") or slug), str(valeur.get("desc") or ""))
     for path in sorted(EXAMPLES_DIR.glob("hypotheses-*.yaml")):
         slug = path.stem
+        if not _nom_servable(slug):
+            continue
         if not show_private and _is_private_scenario(slug):
             continue
         label, desc = labels.get(slug, (slug, ""))
@@ -133,11 +140,10 @@ def _list_examples() -> list[dict]:
 
 def _load_example(slug: str) -> Hypotheses:
     # Garde-fou anti-traversal + OPSEC : pas de scénario nominatif hors perso.
-    # Trois refus, et la liste (_list_examples) applique les mêmes : ce qui n'est pas listé
-    # n'est pas servi. Un nom hors « hypotheses-* » était invisible dans l'interface et rendu
+    # Le même prédicat que la liste : ce qui n'est pas listé n'est pas servi, et ce qui est
+    # listé se charge. Un nom hors « hypotheses-* » était invisible dans l'interface et rendu
     # en 200 par son adresse ; un nom de plus de 250 caractères levait OSError (500).
-    if (not _SLUG_RE.match(slug) or len(slug) > _SLUG_MAX or not slug.startswith("hypotheses-")
-            or (not _perso_env() and _is_private_scenario(slug))):
+    if not _nom_servable(slug) or (not _perso_env() and _is_private_scenario(slug)):
         raise HTTPException(404, "Scénario introuvable")
     path = EXAMPLES_DIR / f"{slug}.yaml"
     if not path.exists():

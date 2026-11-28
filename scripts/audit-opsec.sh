@@ -195,7 +195,10 @@ if [ ! -f "$PATTERNS" ]; then
   echo "    mkdir -p \"$(dirname "$PATTERNS")\" && \$EDITOR \"$PATTERNS\""
   exit 2
 fi
-mapfile -t MOTIFS < <(grep -vE '^\s*(#|$)' "$PATTERNS")
+# Un fichier enregistré sous Windows porte un retour chariot en fin de chaque ligne, et
+# parfois une marque d'ordre d'octets en tête : le motif « nom\r » compile, ne correspond à
+# rien, et l'audit concluait vert dans tous les modes. Les deux sont retirés au chargement.
+mapfile -t MOTIFS < <(sed -e '1s/^\xEF\xBB\xBF//' -e 's/\r$//' "$PATTERNS" | grep -vE '^\s*(#|$)')
 [ ${#MOTIFS[@]} -eq 0 ] && { red "✗ Aucun motif dans $PATTERNS"; exit 2; }
 
 # Chaque motif est éprouvé ICI, une fois, hors de tout tube. `cherche` sait sortir en 2

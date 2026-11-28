@@ -81,3 +81,14 @@ def test_un_fichier_nominatif_du_lot_n_est_jamais_envoye(lot_et_prod):
     (lot / "examples" / "hypotheses-perso-z.yaml").write_text("fuite")
     _deployer(lot, prod)
     assert not (prod / "examples" / "hypotheses-perso-z.yaml").exists()
+
+
+def test_les_donnees_livrees_par_les_modules_arrivent(lot_et_prod):
+    """Seul `/data` de la racine vit sur la prod. Les `data/` des modules sont du contenu
+    LIVRÉ : la règle qui protège le premier doit rester ancrée, sinon elle fige aussi les
+    seconds et une mise à jour du catalogue d'aides n'arrive jamais."""
+    lot, prod = lot_et_prod
+    (lot / "modules" / "self_aid" / "data").mkdir(parents=True)
+    (lot / "modules" / "self_aid" / "data" / "aides.yaml").write_text("catalogue neuf")
+    _deployer(lot, prod)
+    assert (prod / "modules" / "self_aid" / "data" / "aides.yaml").read_text() == "catalogue neuf"

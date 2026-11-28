@@ -30,7 +30,8 @@ _deja_signale: set[str] = set()
 def mode() -> str:
     """Le mode courant, parmi MODES. Relu à chaque appel : les tests le changent."""
     brut = os.environ.get("SELFFARM_ENV", DEFAUT)
-    valeur = brut.strip().lower()
+    # Les guillemets : `docker run --env-file` les transmet tels quels, là où un shell les retire.
+    valeur = brut.strip().strip("\"'").strip().lower()
     if valeur in MODES:
         return valeur
     if brut not in _deja_signale:

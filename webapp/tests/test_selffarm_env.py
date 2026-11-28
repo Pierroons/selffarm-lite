@@ -9,7 +9,10 @@ scénarios nominatifs s'affichaient sans le bandeau qui les annonce.
 from __future__ import annotations
 
 import logging
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,6 +27,7 @@ RACINE = Path(__file__).resolve().parents[2]
 @pytest.mark.parametrize("brut,attendu", [
     ("demo", "demo"), ("DEMO", "demo"), ("Demo", "demo"), (" demo ", "demo"), ("demo\n", "demo"),
     ("perso", "perso"), ("PERSO", "perso"), ("dev", "dev"), ("prod", "prod"),
+    ('"demo"', "demo"), ("'perso'", "perso"),      # guillemets transmis tels quels par un fichier d'environnement
 ])
 def test_la_valeur_est_normalisee(monkeypatch, brut, attendu):
     monkeypatch.setenv("SELFFARM_ENV", brut)
@@ -66,7 +70,10 @@ def test_le_bandeau_et_les_scenarios_lisent_la_meme_valeur(monkeypatch, brut):
 def test_aucun_autre_lecteur_de_la_variable():
     """Canari : un neuvième lecteur écrit à la main rouvrirait l'écart. Seul le
     module `selffarm_env` lit la variable ; le reste du code l'appelle."""
-    lecteur = re.compile(r"""(environ|getenv)[^\n]*SELFFARM_ENV["']""")
+    # Le nom de la variable entre guillemets, où que ce soit dans du code : c'est plus large
+    # qu'un appel à `environ`, et ça voit un lecteur écrit par `os.getenv` ou par un alias.
+    # Un nom recomposé par concaténation resterait invisible : limite déclarée de ce canari.
+    lecteur = re.compile(r"""["']SELFFARM_ENV["']""")
     coupables = []
     for base in ("webapp", "modules", "scripts"):
         for f in (RACINE / base).rglob("*.py"):
@@ -76,3 +83,16 @@ def test_aucun_autre_lecteur_de_la_variable():
             if lecteur.search(f.read_text(encoding="utf-8", errors="ignore")):
                 coupables.append(rel)
     assert not coupables, f"SELFFARM_ENV est lu en direct dans : {coupables}"
+
+
+@pytest.mark.parametrize("brut,attendu", [("PERSO", "perso"), (" Demo ", "demo"), ("demmo", "prod")])
+def test_la_valeur_donnee_aux_gabarits_est_la_valeur_normalisee(brut, attendu, tmp_path):
+    """`webapp/main.py` fige la valeur à l'import et la donne aux gabarits, qui testent
+    `env == 'perso'`. Elle se mesure donc dans un processus neuf — un `.upper()` de trop
+    à cet endroit éteignait le bandeau sans faire rougir un seul test."""
+    env = {**os.environ, "SELFFARM_ENV": brut, "SELFFARM_DATA_DIR": str(tmp_path),
+           "PYTHONPATH": f"{RACINE / 'modules'}:{RACINE}"}
+    r = subprocess.run([sys.executable, "-c", "import webapp.main as m; print(m.ENV_NAME)"],
+                       cwd=RACINE, env=env, capture_output=True, text=True, timeout=120, check=False)
+    assert r.returncode == 0, r.stderr[-400:]
+    assert r.stdout.strip().splitlines()[-1] == attendu

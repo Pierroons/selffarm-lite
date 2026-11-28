@@ -80,9 +80,12 @@ def test_un_motif_que_grep_refuse_arrete_l_audit(depot, tmp_path, mode):
 def test_une_plage_vide_ne_rend_pas_le_verdict_d_une_plage_lue(depot):
     d, motifs, _ = depot
     r = _audit(d, motifs, "--range", "HEAD..HEAD")
-    assert "aucun commit dans le périmètre" in r.stdout
-    assert "Rien à signaler" not in r.stdout, "zéro commit lu, et le verdict d'un audit complet"
-    assert "Audit sans objet" in r.stdout or r.returncode != 0
+    ligne = next(l for l in r.stdout.splitlines() if "aucun commit dans le périmètre" in l)
+    # Jugé sur la LIGNE, pas sur le verdict final : sans gitleaks (c'est le cas du job de
+    # test de la CI) le verdict devient un échec pour une autre raison, et un test qui s'en
+    # contenterait passerait même avec le correctif retiré.
+    assert "✓" not in ligne, "zéro commit lu, annoncé sous la coche d'une plage lue"
+    assert "Rien à signaler" not in r.stdout
 
 
 @pytest.mark.parametrize("mode", ["--staged", "--worktree"])
@@ -124,5 +127,20 @@ def test_aucune_recherche_n_est_nourrie_par_un_tube():
     fois, et rien d'autre ne le dirait avant un fichier de plus de 64 Kio."""
     source = (RACINE / "scripts" / "audit-opsec.sh").read_text(encoding="utf-8")
     fautives = [l.strip() for l in source.splitlines()
-                if re.search(r"\|\s*(cherche\b|grep -q)", l) and not l.lstrip().startswith("#")]
+                if re.search(r"\|\s*(cherche\b|grep\s+-[A-Za-z]*q)", l) and not l.lstrip().startswith("#")]
     assert not fautives, f"recherche nourrie par un tube : {fautives[:3]}"
+
+
+@pytest.mark.parametrize("contenu,forme", [
+    (b"motif-temoin-zeta\r\n", "fins de ligne Windows"),
+    (b"\xef\xbb\xbfmotif-temoin-zeta\n", "marque d'ordre d'octets en tête"),
+    (b"# commentaire\r\n\r\nmotif-temoin-zeta\r\n", "commentaire et ligne vide en CRLF"),
+])
+def test_un_fichier_de_motifs_enregistre_sous_windows_protege_encore(depot, tmp_path, contenu, forme):
+    """Le motif suivi d'un retour chariot compile et ne correspond à rien : l'audit
+    concluait vert dans tous les modes, avec la fuite sous les yeux."""
+    d, motifs, _ = depot
+    motifs.write_bytes(contenu)
+    message = tmp_path / "msg.txt"
+    message.write_text("ce message porte motif-temoin-zeta en clair\n")
+    assert _audit(d, motifs, "--message", str(message)).returncode == 1, forme
