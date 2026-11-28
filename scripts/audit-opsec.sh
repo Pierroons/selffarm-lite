@@ -193,6 +193,21 @@ fi
 mapfile -t MOTIFS < <(grep -vE '^\s*(#|$)' "$PATTERNS")
 [ ${#MOTIFS[@]} -eq 0 ] && { red "✗ Aucun motif dans $PATTERNS"; exit 2; }
 
+# Chaque motif est éprouvé ICI, une fois, hors de tout tube. `cherche` sait sortir en 2
+# sur un motif que grep refuse, mais elle est appelée en bout de tube à quatre endroits :
+# son `exit` n'y quitte que le sous-shell, le motif passait pour « non trouvé », le
+# fichier était compté « réellement lu », et l'audit concluait « Rien à signaler » — au
+# commit comme sur le message, avec la fuite dans l'index (mesuré le 26/11/2026). Un
+# fichier de motifs abîmé doit arrêter l'audit avant qu'il ne lise quoi que ce soit.
+for m in "${MOTIFS[@]}"; do
+  grep -qi -e "$m" </dev/null; rc_motif=$?
+  if [ "$rc_motif" -gt 1 ]; then
+    red "✗ Motif inutilisable : « $m » — grep sort en $rc_motif."
+    echo "  Un motif que grep refuse ne protège rien. Corrige $PATTERNS."
+    exit 2
+  fi
+done
+
 # ── Allowlist : chemins écartés du grep de contenu ──────────────────────────
 EXCLUDES=()
 if [ -f "$ALLOWLIST" ]; then
@@ -382,7 +397,8 @@ else
   # Une plage vide ne se mesure pas : le dire, plutôt que rendre un vert que
   # rien ne distingue d'un vert obtenu sur des commits réellement lus.
   if [ "${#REVS[@]}" = "0" ]; then
-    ok "aucun commit dans le périmètre — rien n'a été lu"
+    note "aucun commit dans le périmètre — rien n'a été lu"
+    SANS_OBJET=1
     REVS=()
   fi
   C2=0
