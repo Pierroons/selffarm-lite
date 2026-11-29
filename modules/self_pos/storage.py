@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from typing import Any
 
 from self_agri_book.storage import _conn, init_db
@@ -208,6 +209,10 @@ def list_ventes(session_id: int) -> list[dict[str, Any]]:
     return out
 
 
+# Une vente au montant infini passait, puis empêchait pour de bon la clôture de la session.
+TOTAL_VENTE_MAX = 1_000_000.0
+
+
 def save_vente(
     session_id: int,
     lignes: list[dict[str, Any]],
@@ -221,8 +226,9 @@ def save_vente(
     init_db()
     if mode_paiement not in {"especes", "cb", "cheque", "mixte"}:
         raise ValueError(f"mode_paiement '{mode_paiement}' invalide")
-    if total_ttc < 0:
-        raise ValueError("total_ttc doit être ≥ 0")
+    if isinstance(total_ttc, bool) or not isinstance(total_ttc, (int, float)) \
+            or not math.isfinite(total_ttc) or not 0 <= total_ttc <= TOTAL_VENTE_MAX:
+        raise ValueError(f"total_ttc attendu entre 0 et {TOTAL_VENTE_MAX:.0f}")
 
     session = get_session(session_id)
     if not session:

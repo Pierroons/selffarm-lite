@@ -147,7 +147,7 @@ async def pos_produits(request: Request):
 @router.post("/pos/produits/new")
 async def pos_produit_new(
     nom: str = Form(...),
-    prix_unitaire: float = Form(...),
+    prix_unitaire: float = Form(..., ge=0, le=1_000_000, allow_inf_nan=False),
     unite: str = Form("pièce"),
     categorie: str = Form(""),
     emoji: str = Form(""),
@@ -241,7 +241,7 @@ async def pos_session_vente(
     request: Request,
     session_id: int,
     lignes_json: str = Form(...),
-    total_ttc: float = Form(...),
+    total_ttc: float = Form(..., ge=0, le=1_000_000, allow_inf_nan=False),
     mode_paiement: str = Form(...),
     details_paiement_json: str = Form(""),
     client_libelle: str = Form(""),
@@ -289,6 +289,8 @@ async def api_pos_sync(session_id: int, request: Request):
         body = await request.json()
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="Body JSON invalide")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Objet JSON attendu")
     ventes_payload = body.get("ventes", [])
     if not isinstance(ventes_payload, list):
         raise HTTPException(status_code=400, detail="Champ 'ventes' attendu en liste")
@@ -296,6 +298,9 @@ async def api_pos_sync(session_id: int, request: Request):
     results: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     for v in ventes_payload:
+        if not isinstance(v, dict):
+            errors.append({"offline_uuid": None, "error": "vente illisible : objet attendu"})
+            continue
         try:
             saved = save_vente(
                 session_id=session_id,
@@ -729,6 +734,8 @@ async def api_pos_pair(request: Request):
     try:
         body = await request.json()
     except Exception:
+        body = {}
+    if not isinstance(body, dict):
         body = {}
     if not consume_pair_token(body.get("token", "")):
         raise HTTPException(status_code=403, detail="Jeton d'appairage invalide ou expiré")

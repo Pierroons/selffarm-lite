@@ -85,6 +85,10 @@ COMPTE_PCG_PAR_NATURE = {n["code"]: n["compte_pcg"] for n in NATURES_VENTE}
 
 log = logging.getLogger(__name__)
 
+# Borne d'un prix unitaire : la même que celle d'une écriture (`storage.MONTANT_MAX`),
+# redite ici parce que le hub de comptabilité est optionnel pour ce module.
+PRIX_MAX = Decimal(1_000_000_000)
+
 router = APIRouter(prefix="/invoice", tags=["invoice"])
 
 TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
@@ -452,6 +456,8 @@ async def invoice_creer(request: Request):
 
     # --- LIGNES (jusqu'à 10) ---
     regime_key = form.get("regime", "reel")
+    if regime_key not in REGIMES:      # la clé repart dans les en-têtes de la réponse
+        regime_key = "reel"
     regime = REGIMES.get(regime_key, REGIMES["reel"])
 
     lignes: list[dict] = []
@@ -467,6 +473,11 @@ async def invoice_creer(request: Request):
         except Exception:  # ligne illisible : on l'ignore, en le disant
             log.warning("Ligne de facture %s ignorée (saisie invalide)", i, exc_info=True)
             continue
+        if (not pu_ht.is_finite() or not tva_pct.is_finite() or not 0 <= pu_ht <= PRIX_MAX
+                or not 0 <= tva_pct <= 100 or not 1 <= qte <= 1_000_000):
+            raise HTTPException(status_code=422, detail=(
+                f"Ligne {i + 1} : quantité de 1 à 1 000 000, prix positif ou nul, TVA de 0 à 100 %. "
+                "Pour annuler une facture, on émet un avoir : un montant négatif n'en est pas un."))
         if regime["force_tva_pct"] is not None:
             tva_pct = regime["force_tva_pct"]
         total_ht = (pu_ht * qte).quantize(Decimal("0.01"))
