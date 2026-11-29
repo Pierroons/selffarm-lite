@@ -40,6 +40,12 @@ HEALTH="${SELFFARM_DEPLOY_HEALTH:-}"
 # contient aussi les fichiers que .gitignore garde hors du depot (scenarios DNJA
 # nominatifs, aides departementales du poste, caches, binaires d'outillage), et
 # le --delete de l'etape 4 retire de la prod tout ce que le lot ne contient pas.
+# Deux familles de regles a l'etape 4, et leur difference est le sujet :
+# --exclude CACHE le chemin a l'envoi ET LE PROTEGE a l'arrivee (--delete n'y touche
+# pas) : c'est ce qu'il faut pour /data et .venv, qui vivent sur la prod. Les fichiers
+# nominatifs, eux, ne doivent etre proteges nulle part : en --exclude, un scenario
+# arrive une fois en prod y survivait a tous les deploiements. Ils passent en
+# --filter='hide ...' : caches a l'envoi, non proteges, donc retires par --delete.
 STAGE_LOCAL="$(mktemp -d)"
 trap 'rm -rf "$STAGE_LOCAL"' EXIT
 # mktemp cree le repertoire en 700, et rsync -a reporterait ce mode sur la racine
@@ -86,7 +92,7 @@ ssh -t "$REMOTE" "
   sudo systemd-run --quiet --collect --unit=selffarm-relock --on-active=20min '$IMMUT' lock
   trap 'trap \"\" INT TERM HUP QUIT; sudo \"$IMMUT\" lock && sudo systemctl stop selffarm-relock.timer' EXIT
   sudo '$IMMUT' unlock
-  sudo rsync -a --delete --exclude=/data --exclude=.venv --exclude='*.egg-info' --exclude=__pycache__ --exclude=.git --exclude=_perso --exclude='hypotheses-pierroons*' --exclude='hypotheses-perso*' '$STAGE/' '$PROD/'
+  sudo rsync -a --delete --exclude=/data --exclude=.venv --exclude='*.egg-info' --exclude=__pycache__ --exclude=.git --filter='hide _perso' --filter='hide /examples/**[pP][iI][eE][rR][rR][oO][oO][nN][sS]*' --filter='hide /examples/**[pP][eE][rR][sS][oO]*' '$STAGE/' '$PROD/'
   sudo chown -R www-data:www-data '$PROD'
   # Le code ne suffit pas : un venv ne suit pas le depot de lui-meme (la prod a
   # tourne du 24/06 au 23/09/2026 avec starlette 0.52.1 et deux CVE HIGH). Il

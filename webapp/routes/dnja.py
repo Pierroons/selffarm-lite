@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from pathlib import Path
 
 import anyio
+import selffarm_env
 import yaml
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
@@ -35,6 +35,7 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 # que si SELFFARM_ENV=perso.
 _PRIVATE_SCENARIO_PATTERNS = ("pierroons", "perso")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_SLUG_MAX = 100
 
 # ── OPSEC : un libellé de scénario, et le couple comparé par défaut, décrivent
 # une exploitation réelle — sa filière, son dossier d'installation. Ils vivent
@@ -96,7 +97,12 @@ def _libelles_locaux() -> dict:
 
 
 def _perso_env() -> bool:
-    return os.environ.get("SELFFARM_ENV", "prod").lower() == "perso"
+    return selffarm_env.est_perso()
+
+
+def _nom_servable(slug: str) -> bool:
+    """Un nom que la liste montre ET que le chargeur accepte : une seule règle pour les deux."""
+    return bool(_SLUG_RE.match(slug)) and len(slug) <= _SLUG_MAX and slug.startswith("hypotheses-")
 
 
 def _is_private_scenario(slug: str) -> bool:
@@ -123,6 +129,8 @@ def _list_examples() -> list[dict]:
             labels[str(slug)] = (str(valeur.get("label") or slug), str(valeur.get("desc") or ""))
     for path in sorted(EXAMPLES_DIR.glob("hypotheses-*.yaml")):
         slug = path.stem
+        if not _nom_servable(slug) or not path.is_file():
+            continue      # un dossier ou un lien cassé nommé comme un scénario
         if not show_private and _is_private_scenario(slug):
             continue
         label, desc = labels.get(slug, (slug, ""))
@@ -132,10 +140,13 @@ def _list_examples() -> list[dict]:
 
 def _load_example(slug: str) -> Hypotheses:
     # Garde-fou anti-traversal + OPSEC : pas de scénario nominatif hors perso.
-    if not _SLUG_RE.match(slug) or (not _perso_env() and _is_private_scenario(slug)):
-        raise HTTPException(404, f"Scénario introuvable : {slug}")
+    # Le même prédicat que la liste : ce qui n'est pas listé n'est pas servi, et ce qui est
+    # listé se charge. Un nom hors « hypotheses-* » était invisible dans l'interface et rendu
+    # en 200 par son adresse ; un nom de plus de 250 caractères levait OSError (500).
+    if not _nom_servable(slug) or (not _perso_env() and _is_private_scenario(slug)):
+        raise HTTPException(404, "Scénario introuvable")
     path = EXAMPLES_DIR / f"{slug}.yaml"
-    if not path.exists():
+    if not path.is_file():
         raise HTTPException(404, f"Scénario introuvable : {slug}")
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     return Hypotheses.model_validate(data)

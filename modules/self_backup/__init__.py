@@ -602,6 +602,15 @@ def set_cron_schedule(hour: int, dow: str = "*", minute: int = 0) -> str:
     """Pose/remplace la ligne cron de sauvegarde auto vers le DD.
     dow : '*' (tous les jours) ou '0'..'6' (0 = dimanche). Retourne la ligne posée."""
     import sys
+    # Les trois champs entrent dans une LIGNE DE CRONTAB : tout ce qui suit le cinquième
+    # champ y est une commande. `dow` venait d'un formulaire sans compte et y était collé
+    # tel quel — quiconque joignait la route écrivait une commande exécutée par cron.
+    dow = str(dow).strip()
+    if dow != "*" and dow not in {"0", "1", "2", "3", "4", "5", "6"}:
+        raise ValueError("jour de la semaine attendu : * ou un chiffre de 0 à 6")
+    hour, minute = int(hour), int(minute)
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError("heure attendue de 0 à 23, minute de 0 à 59")
     python = sys.executable
     base_dir = Path(__file__).resolve().parents[2]  # racine du projet
     data_dir = os.environ.get("SELFFARM_DATA_DIR", str(Path.home() / ".selffarm"))

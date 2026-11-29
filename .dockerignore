@@ -60,8 +60,10 @@ docs/
 *.db
 
 # Fixtures personnelles (PII)
-examples/hypotheses-pierroons*.yaml
-examples/*-perso.yaml
+# Même ensemble que .gitignore et que la route : voir le commentaire de .gitignore.
+examples/**/*[pP][iI][eE][rR][rR][oO][oO][nN][sS]*
+examples/**/*[pP][eE][rR][sS][oO]*
+**/_perso
 examples/libelles.local.json
 
 # Logs
