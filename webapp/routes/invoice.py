@@ -332,10 +332,10 @@ def _hook_compta_vente(data: dict, pdf_bytes: bytes | None = None) -> tuple[int 
         # Ne JAMAIS écraser un PDF déjà archivé → préserve le document original signé.
         if pdf_bytes and numero:
             try:
-                import os
-                from pathlib import Path
-                data_dir = os.environ.get("SELFFARM_DATA_DIR", str(Path.home() / ".selffarm"))
-                fdir = Path(data_dir) / "factures"
+                # Le dossier que la sauvegarde lit : avec une base placée ailleurs que le
+                # dossier de données, les PDF s'archivaient hors de toute sauvegarde.
+                from self_backup import factures_dir
+                fdir = factures_dir()
                 fdir.mkdir(parents=True, exist_ok=True)
                 safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in str(numero))
                 fpath = fdir / f"{safe}.pdf"

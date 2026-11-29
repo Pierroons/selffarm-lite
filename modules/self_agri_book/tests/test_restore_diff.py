@@ -10,6 +10,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+import self_backup
 from cryptography.fernet import Fernet
 from self_backup import EXTERNAL_SUBDIR, make_backup, restore_from_bytes, restore_from_support
 from self_backup.vault import get_or_create_vault_key
@@ -174,7 +175,9 @@ def test_une_table_inconnue_est_signalee_et_pas_importee(base, tmp_path):
     assert "plan_culture_v3" not in _tables()
 
 
-def _disque_avec(archive: bytes, tmp_path) -> tuple[str, bytes]:
+def _disque_avec(archive: bytes, tmp_path, monkeypatch) -> tuple[str, bytes]:
+    # un dossier n'est un support que si l'app l'a détecté comme disque
+    monkeypatch.setattr(self_backup, "list_external_mounts", lambda: [{"path": str(tmp_path / "disque")}])
     dossier = tmp_path / "disque" / EXTERNAL_SUBDIR
     dossier.mkdir(parents=True)
     (dossier / "sauvegarde.zip").write_bytes(archive)
@@ -183,11 +186,11 @@ def _disque_avec(archive: bytes, tmp_path) -> tuple[str, bytes]:
     return str(tmp_path / "disque"), cle
 
 
-def test_le_disque_externe_ne_remplace_pas_la_cle_d_un_pc_appaire(base, tmp_path):
+def test_le_disque_externe_ne_remplace_pas_la_cle_d_un_pc_appaire(base, tmp_path, monkeypatch):
     base("ancien")
     _profil()
     _ecriture("F-ANCIEN")
-    disque, cle_du_disque = _disque_avec(make_backup(version="test")[0], tmp_path)
+    disque, cle_du_disque = _disque_avec(make_backup(version="test")[0], tmp_path, monkeypatch)
 
     base("neuf")
     _profil()
@@ -199,11 +202,11 @@ def test_le_disque_externe_ne_remplace_pas_la_cle_d_un_pc_appaire(base, tmp_path
     assert get_or_create_vault_key() == cle_du_pc != cle_du_disque
 
 
-def test_le_disque_externe_rend_sa_cle_a_un_pc_neuf(base, tmp_path):
+def test_le_disque_externe_rend_sa_cle_a_un_pc_neuf(base, tmp_path, monkeypatch):
     base("ancien")
     _profil()
     _ecriture("F-ANCIEN")
-    disque, cle_du_disque = _disque_avec(make_backup(version="test")[0], tmp_path)
+    disque, cle_du_disque = _disque_avec(make_backup(version="test")[0], tmp_path, monkeypatch)
 
     base("neuf")
     r = restore_from_support(disque, "sauvegarde.zip")

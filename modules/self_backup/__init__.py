@@ -17,6 +17,7 @@ import io
 import json
 import logging
 import os
+import shlex
 import shutil
 import sqlite3
 import zipfile
@@ -64,6 +65,11 @@ def _db_path() -> Path:
         return Path(explicit)
     data_dir = os.environ.get("SELFFARM_DATA_DIR", str(Path.home() / ".selffarm"))
     return Path(data_dir) / "compta.db"
+
+
+def factures_dir() -> Path:
+    """Le dossier des PDF de factures, pour qui les écrit comme pour qui les sauvegarde."""
+    return _factures_dir()
 
 
 def _factures_dir() -> Path:
@@ -495,9 +501,29 @@ def save_ext_config(cfg: dict) -> None:
     _ext_config_path().write_text(json.dumps(cfg, indent=2, ensure_ascii=False))
 
 
+def support_autorise(mount_path: str) -> bool:
+    """Un support de sauvegarde est un disque que l'app a elle-même détecté. Le chemin
+    vient d'un formulaire : sans cela, n'importe quel dossier inscriptible recevait la
+    base et la clé du coffre, et l'app y lisait une base à restaurer."""
+    return isinstance(mount_path, str) and mount_path in {m["path"] for m in list_external_mounts()}
+
+
+def _support_ou_refus(mount_path: str) -> None:
+    if not support_autorise(mount_path):
+        raise ValueError(f"Support refusé : {mount_path!r} n'est pas un disque détecté.")
+
+
+def _ecrire_prive(chemin: Path, contenu: bytes) -> None:
+    """Écrit un fichier lisible de son seul propriétaire, sans suivre un lien posé là."""
+    fd = os.open(chemin, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(contenu)
+
+
 def backup_to_external(mount_path: str, version: str = "0.1.0-dev", keep: int = 30) -> dict:
     """Écrit un snapshot sur un disque externe monté (dans <mount>/SelfFarm-Backups/),
     applique la rétention, et mémorise la destination + la date du dernier backup externe."""
+    _support_ou_refus(mount_path)
     mount = Path(mount_path)
     if not mount.is_dir():
         raise ValueError(f"Disque externe introuvable / démonté : {mount_path}")
@@ -506,7 +532,7 @@ def backup_to_external(mount_path: str, version: str = "0.1.0-dev", keep: int = 
 
     zip_bytes, filename = make_backup(version=version)
     dest = dest_dir / filename
-    dest.write_bytes(zip_bytes)
+    _ecrire_prive(dest, zip_bytes)
 
     # Rétention sur le disque externe
     snaps = sorted(dest_dir.glob("selffarm-backup-*.zip"),
@@ -522,16 +548,18 @@ def backup_to_external(mount_path: str, version: str = "0.1.0-dev", keep: int = 
     cfg.update({
         "last_external_backup_utc": datetime.now(UTC).isoformat(),
         "last_external_path": str(dest),
-        "disk_label": info.get("label"),
-        "disk_uuid": info.get("uuid"),
     })
+    if info.get("uuid"):
+        # Un support sans identifiant de disque ne remplace pas celui du disque mémorisé,
+        # que le rappel d'oubli et la réplication suivent.
+        cfg.update({"disk_label": info.get("label"), "disk_uuid": info["uuid"]})
     save_ext_config(cfg)
     # Dépose la clé de coffre à côté (en clair) → permet de re-déchiffrer mobile/NAS
     # après une restauration depuis ce DD sur un PC neuf (filet de récup, cf Partie D).
     try:
         from self_backup.vault import has_vault_key, vault_key_b64
         if has_vault_key():
-            (dest_dir / "vault.key").write_text(vault_key_b64())
+            _ecrire_prive(dest_dir / "vault.key", vault_key_b64().encode("ascii"))
     except Exception as e:  # noqa: BLE001
         log.warning("Dépôt vault.key sur le DD échoué (non bloquant) : %s", e)
     log.info("Backup externe écrit : %s (%d octets)", dest, len(zip_bytes))
@@ -575,6 +603,7 @@ def restore_from_support(mount_path: str, name: str, confirm_rollback: bool = Fa
     """Restaure un backup nommé depuis un support. Si la base était vierge (PC neuf),
     récupère aussi la clé de coffre déposée à côté (vault.key) → re-synchroniser
     mobile/NAS après un crash PC."""
+    _support_ou_refus(mount_path)
     d = Path(mount_path) / EXTERNAL_SUBDIR
     # Garde-fou anti-traversée : nom de fichier simple uniquement.
     if Path(name).name != name:
@@ -650,8 +679,10 @@ def set_cron_schedule(hour: int, dow: str = "*", minute: int = 0) -> str:
     base_dir = Path(__file__).resolve().parents[2]  # racine du projet
     data_dir = os.environ.get("SELFFARM_DATA_DIR", str(Path.home() / ".selffarm"))
     log_path = str(Path(data_dir) / "autobackup.log")
-    cmd = (f"cd {base_dir} && SELFFARM_DATA_DIR={data_dir} PYTHONPATH=modules:. "
-           f"{python} -m self_backup.autobackup >> {log_path} 2>&1")
+    # Chaque chemin entre guillemets : un dossier d'installation qui porte une espace
+    # donnait une ligne que le shell ne savait pas jouer, sous une route qui annonçait le succès.
+    cmd = (f"cd {shlex.quote(str(base_dir))} && SELFFARM_DATA_DIR={shlex.quote(data_dir)} PYTHONPATH=modules:. "
+           f"{shlex.quote(python)} -m self_backup.autobackup >> {shlex.quote(log_path)} 2>&1")
     cron_line = f"{int(minute)} {int(hour)} * * {dow}  {cmd}  {CRON_MARKER}"
     lines = [l for l in _crontab_read() if CRON_MARKER not in l]
     lines.append(cron_line)

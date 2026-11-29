@@ -54,7 +54,8 @@ def test_une_facture_au_montant_invalide_n_est_pas_emise(client, ligne):
 
 
 def test_une_facture_ordinaire_est_emise(client):
-    assert _facture(client).status_code == 200
+    r = _facture(client)
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
 
 
 @pytest.mark.parametrize("champs", [
