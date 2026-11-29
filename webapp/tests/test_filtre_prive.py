@@ -90,7 +90,7 @@ def _selon_le_deployeur(nom: str, tmp_path: Path) -> bool:
     fichier.parent.mkdir(parents=True)
     cible.mkdir()
     fichier.write_text("x")
-    subprocess.run(["rsync", "-a", *options_du_script(), f"{lot}/", f"{cible}/"], check=True, timeout=60)
+    subprocess.run(["rsync", *options_du_script(), f"{lot}/", f"{cible}/"], check=True, timeout=60)
     return not (cible / "examples" / f"{nom}.yaml").exists()
 
 
@@ -150,3 +150,18 @@ def test_ce_qui_est_liste_se_charge(tmp_path, monkeypatch):
     for nom in ("hypotheses-ok", "hypotheses-avec espace", "hypotheses-été", "hypotheses-" + "a" * 90):
         (tmp_path / f"{nom}.yaml").write_text("{}\n")
     assert [e["slug"] for e in route_dnja._list_examples()] == ["hypotheses-ok"]
+
+
+def test_un_dossier_ou_un_lien_casse_n_est_ni_liste_ni_servi(tmp_path, monkeypatch):
+    """Un dossier nommé comme un scénario était listé puis rendait 500 ; un lien cassé
+    était listé puis rendait 404."""
+    from fastapi import HTTPException
+    monkeypatch.setattr(route_dnja, "EXAMPLES_DIR", tmp_path)
+    monkeypatch.setattr(route_dnja, "_LIBELLES_LOCAUX", tmp_path / "absent.json")
+    (tmp_path / "hypotheses-dossier.yaml").mkdir()
+    (tmp_path / "hypotheses-lien.yaml").symlink_to(tmp_path / "nulle-part.yaml")
+    assert route_dnja._list_examples() == []
+    for nom in ("hypotheses-dossier", "hypotheses-lien"):
+        with pytest.raises(HTTPException) as refus:
+            route_dnja._load_example(nom)
+        assert refus.value.status_code == 404

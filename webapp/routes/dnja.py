@@ -129,8 +129,8 @@ def _list_examples() -> list[dict]:
             labels[str(slug)] = (str(valeur.get("label") or slug), str(valeur.get("desc") or ""))
     for path in sorted(EXAMPLES_DIR.glob("hypotheses-*.yaml")):
         slug = path.stem
-        if not _nom_servable(slug):
-            continue
+        if not _nom_servable(slug) or not path.is_file():
+            continue      # un dossier ou un lien cassé nommé comme un scénario
         if not show_private and _is_private_scenario(slug):
             continue
         label, desc = labels.get(slug, (slug, ""))
@@ -146,7 +146,7 @@ def _load_example(slug: str) -> Hypotheses:
     if not _nom_servable(slug) or (not _perso_env() and _is_private_scenario(slug)):
         raise HTTPException(404, "Scénario introuvable")
     path = EXAMPLES_DIR / f"{slug}.yaml"
-    if not path.exists():
+    if not path.is_file():
         raise HTTPException(404, f"Scénario introuvable : {slug}")
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     return Hypotheses.model_validate(data)

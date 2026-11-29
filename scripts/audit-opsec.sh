@@ -170,8 +170,10 @@ note() { printf '  \033[33m•\033[0m %s\n' "$1"; }
 # trouvé » avec « pas pu chercher », et un motif refusé rend le même vert qu'un
 # dépôt propre. Une raison sociale avec une parenthèse, un nom terminé par une
 # barre inverse, un crochet ouvert : trois formes qui font sortir grep en 2.
-# ⚠️ `cherche` et tout `grep -q` se nourrissent par `<<< "$texte"` ou `< <(commande)`,
-# JAMAIS par un tube. Deux raisons, mesurées : dans un tube son `exit 2` ne quitte que le
+# ⚠️ `cherche` et tout `grep -q` se nourrissent par `< <(commande)`, JAMAIS par un tube —
+# et pas davantage par `<<< "$texte"` : une chaîne ainsi donnée passe par un fichier
+# temporaire, et quand le dossier temporaire est plein la recherche n'a pas lieu, son échec
+# se lisant « pas trouvé ». Deux raisons, mesurées : dans un tube son `exit 2` ne quitte que le
 # sous-shell ; et `grep -q` s'arrêtant à la première correspondance, le producteur d'une
 # entrée de plus de 64 Kio est interrompu — sous `pipefail` le tube rend alors un échec,
 # lu « pas trouvé » quand grep a trouvé. Plus la fuite est tôt, plus sûrement elle passait.
@@ -198,7 +200,19 @@ fi
 # Un fichier enregistré sous Windows porte un retour chariot en fin de chaque ligne, et
 # parfois une marque d'ordre d'octets en tête : le motif « nom\r » compile, ne correspond à
 # rien, et l'audit concluait vert dans tous les modes. Les deux sont retirés au chargement.
-mapfile -t MOTIFS < <(sed -e '1s/^\xEF\xBB\xBF//' -e 's/\r$//' "$PATTERNS" | grep -vE '^\s*(#|$)')
+#
+# Un fichier qui n'est pas en UTF-8 valide ARRÊTE l'audit : grep le tient pour binaire et
+# abandonne en silence la ligne fautive — un motif accentué enregistré en Latin-1 — pendant
+# que les autres se chargent. Trois motifs sur quatre, et un audit qui se croit complet.
+if ! iconv -f UTF-8 -t UTF-8 "$PATTERNS" >/dev/null 2>&1; then
+  red "✗ $PATTERNS n'est pas en UTF-8 valide."
+  echo "  Une ligne hors UTF-8 serait abandonnée sans un mot. Réenregistre-le en UTF-8."
+  exit 2
+fi
+# Les blancs de bord sont retirés : un motif suivi d'une espace ou d'une tabulation se
+# charge et ne correspond à rien. (Un `#` ou un guillemet DANS un motif en font partie :
+# seule une ligne qui commence par `#` est un commentaire.)
+mapfile -t MOTIFS < <(sed -e '1s/^\xEF\xBB\xBF//' -e 's/\r$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$PATTERNS" | grep -vE '^(#|$)')
 [ ${#MOTIFS[@]} -eq 0 ] && { red "✗ Aucun motif dans $PATTERNS"; exit 2; }
 
 # Chaque motif est éprouvé ICI, une fois, hors de tout tube. `cherche` sait sortir en 2
@@ -214,9 +228,8 @@ for m in "${MOTIFS[@]}"; do
     echo "  Un motif que grep refuse ne protège rien. Corrige $PATTERNS."
     exit 2
   fi
-  # Un motif qui correspond à la ligne VIDE signalerait tout texte vide — et une entrée
-  # donnée par `<<<` porte toujours au moins une ligne, même vide.
-  if grep -qi -e "$m" <<< ""; then
+  # Un motif qui correspond à la ligne VIDE correspond à tout : il ne désigne rien.
+  if grep -qi -e "$m" < <(echo); then
     red "✗ Motif inutilisable : « $m » correspond à une ligne vide, donc à tout."
     echo "  Corrige $PATTERNS."
     exit 2
@@ -243,10 +256,10 @@ exclu() {
 # Une valeur qui porte un chemin absolu ou des coordonnées est une fuite quoi
 # qu'il arrive, même si aucun motif connu n'y figure.
 suspecte() {
-  grep -qE '(/home/|/Users/|[A-Z]:\\|[0-9]+ deg [0-9]+)' <<< "$1" && return 0
+  grep -qE '(/home/|/Users/|[A-Z]:\\|[0-9]+ deg [0-9]+)' < <(printf '%s\n' "$1") && return 0
   local m
   for m in "${MOTIFS[@]}"; do
-    cherche "$m" <<< "$1" && return 0
+    cherche "$m" < <(printf '%s\n' "$1") && return 0
   done
   return 1
 }
@@ -262,7 +275,7 @@ if [ "$MODE" = "message" ]; then
   # Ignorer les lignes de commentaire que git ajoute lui-même.
   CORPS=$(grep -v '^#' "$MSGFILE" 2>/dev/null || true)
   for m in "${MOTIFS[@]}"; do
-    if cherche "$m" <<< "$CORPS"; then
+    if cherche "$m" < <(printf '%s\n' "$CORPS"); then
       echo ""
       red "❌ COMMIT BLOQUÉ — le message contient « $m »."
       printf '%s' "$CORPS" | grep -i -e "$m" | head -3 | sed 's/^/     /'
@@ -658,7 +671,7 @@ except Exception:
         C6=1; continue
       fi
       for m in "${MOTIFS[@]}"; do
-        if grep -qi -e "$m" <<< "$texte"; then
+        if grep -qi -e "$m" < <(printf '%s\n' "$texte"); then
           warn "$chemin — contient « $m » (blob ${blob:0:8})"
           C6=1; break
         fi
@@ -715,7 +728,7 @@ if [ "$PAR_CIBLES" = "0" ]; then
     else
       C7=0
       for m in "${MOTIFS[@]}"; do
-        if grep -qi -e "$m" <<< "$LIBRE"; then
+        if grep -qi -e "$m" < <(printf '%s\n' "$LIBRE"); then
           warn "« $m » dans une release, une issue ou la description de $DEPOT"
           warn "  → ces textes s'éditent sans réécriture : gh release edit / gh repo edit"
           C7=1

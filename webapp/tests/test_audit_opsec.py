@@ -124,10 +124,11 @@ def test_un_motif_qui_correspond_au_vide_est_refuse(depot, tmp_path, motif):
 
 def test_aucune_recherche_n_est_nourrie_par_un_tube():
     """Canari de forme : un tube vers la recherche rouvre les deux mécanismes à la
-    fois, et rien d'autre ne le dirait avant un fichier de plus de 64 Kio."""
+    fois, et rien d'autre ne le dirait avant un fichier de plus de 64 Kio. Une chaîne
+    donnée par `<<<` est refusée aussi : elle passe par un fichier temporaire."""
     source = (RACINE / "scripts" / "audit-opsec.sh").read_text(encoding="utf-8")
     fautives = [l.strip() for l in source.splitlines()
-                if re.search(r"\|\s*(cherche\b|grep\s+-[A-Za-z]*q)", l) and not l.lstrip().startswith("#")]
+                if re.search(r"(\|\s*|<<<.*)(cherche\b|grep\s+(-[A-Za-z]*q|--quiet))|(cherche\b|grep\s+(-[A-Za-z]*q|--quiet)).*<<<", l) and not l.lstrip().startswith("#")]
     assert not fautives, f"recherche nourrie par un tube : {fautives[:3]}"
 
 
@@ -144,3 +145,30 @@ def test_un_fichier_de_motifs_enregistre_sous_windows_protege_encore(depot, tmp_
     message = tmp_path / "msg.txt"
     message.write_text("ce message porte motif-temoin-zeta en clair\n")
     assert _audit(d, motifs, "--message", str(message)).returncode == 1, forme
+
+
+def test_un_fichier_de_motifs_hors_utf8_arrete_l_audit(depot, tmp_path):
+    """grep tient un tel fichier pour binaire et abandonne la ligne fautive : trois motifs
+    chargés sur quatre, et un audit qui se croit complet."""
+    d, motifs, _ = depot
+    motifs.write_bytes(b"motif-temoin-zeta\nmotif-accentu\xe9-yota\nautre-motif\n")
+    message = tmp_path / "msg.txt"
+    message.write_text("rien\n")
+    r = _audit(d, motifs, "--message", str(message))
+    assert r.returncode == 2 and "UTF-8" in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("ligne", ["motif-temoin-zeta ", "motif-temoin-zeta\t", "  motif-temoin-zeta"])
+def test_un_blanc_de_bord_ne_desarme_pas_un_motif(depot, tmp_path, ligne):
+    d, motifs, _ = depot
+    motifs.write_text(ligne + "\n")
+    message = tmp_path / "msg.txt"
+    message.write_text("ce message porte motif-temoin-zeta, sans espace après\n")
+    assert _audit(d, motifs, "--message", str(message)).returncode == 1
+
+
+def test_un_message_vide_ne_declenche_rien(depot, tmp_path):
+    d, motifs, _ = depot
+    message = tmp_path / "msg.txt"
+    message.write_text("")
+    assert _audit(d, motifs, "--message", str(message)).returncode == 0

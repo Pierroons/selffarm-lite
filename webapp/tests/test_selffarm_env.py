@@ -23,6 +23,14 @@ from webapp.routes import dnja as route_dnja
 
 RACINE = Path(__file__).resolve().parents[2]
 
+# Ce que les gabarits de TOUTES les routes reçoivent, lu dans un processus neuf.
+SONDE = (
+    "import webapp.main as m; "
+    "g = {mod.templates.env.globals['env'] for mod in vars(m).values() "
+    "if hasattr(mod, 'templates') and hasattr(mod.templates, 'env')}; "
+    "assert len(g) == 1, g; print(m.ENV_NAME); print(g.pop())"
+)
+
 
 @pytest.mark.parametrize("brut,attendu", [
     ("demo", "demo"), ("DEMO", "demo"), ("Demo", "demo"), (" demo ", "demo"), ("demo\n", "demo"),
@@ -92,7 +100,8 @@ def test_la_valeur_donnee_aux_gabarits_est_la_valeur_normalisee(brut, attendu, t
     à cet endroit éteignait le bandeau sans faire rougir un seul test."""
     env = {**os.environ, "SELFFARM_ENV": brut, "SELFFARM_DATA_DIR": str(tmp_path),
            "PYTHONPATH": f"{RACINE / 'modules'}:{RACINE}"}
-    r = subprocess.run([sys.executable, "-c", "import webapp.main as m; print(m.ENV_NAME)"],
+    r = subprocess.run([sys.executable, "-c", SONDE],
                        cwd=RACINE, env=env, capture_output=True, text=True, timeout=120, check=False)
     assert r.returncode == 0, r.stderr[-400:]
-    assert r.stdout.strip().splitlines()[-1] == attendu
+    # deux lignes : la constante, puis ce que les gabarits de TOUTES les routes reçoivent
+    assert r.stdout.strip().splitlines()[-2:] == [attendu, attendu]

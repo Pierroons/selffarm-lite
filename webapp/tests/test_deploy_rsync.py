@@ -27,7 +27,11 @@ def _options() -> list[str]:
     ligne = next(l for l in SCRIPT.read_text(encoding="utf-8").splitlines()
                  if "rsync -a --delete" in l and "$PROD/" in l)
     mots = shlex.split(ligne.strip())
-    return [m for m in mots if m.startswith(("--exclude", "--filter", "--delete"))]
+    # TOUTES les options de la ligne, pas un choix : une option ajoutée demain (une
+    # sauvegarde des fichiers retirés, une autre règle de suppression) doit être jouée ici.
+    debut = mots.index("rsync") + 1
+    fin = next(i for i, m in enumerate(mots) if "$STAGE" in m)
+    return mots[debut:fin]
 
 
 @pytest.fixture
@@ -48,7 +52,7 @@ def lot_et_prod(tmp_path):
 
 
 def _deployer(lot: Path, prod: Path) -> None:
-    subprocess.run(["rsync", "-a", *_options(), f"{lot}/", f"{prod}/"], check=True, timeout=60)
+    subprocess.run(["rsync", *_options(), f"{lot}/", f"{prod}/"], check=True, timeout=60)
 
 
 def test_un_fichier_nominatif_arrive_en_prod_n_y_survit_pas(lot_et_prod):
