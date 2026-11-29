@@ -87,7 +87,7 @@ def _du_reseau_local(texte) -> bool:
 
 
 def juger(*, situation: str, noms: frozenset[str], methode: str, pair, serveur,
-          en_tetes: dict[bytes, bytes]) -> Verdict:
+          en_tetes: dict[bytes, bytes], conteneur: bool = False) -> Verdict:
     """Le verdict d'une requête. `pair` et `serveur` sont les adresses de la connexion,
     telles que le serveur les donne ; `en_tetes` porte les noms en minuscules."""
     # 1. le nom d'appel
@@ -98,8 +98,10 @@ def juger(*, situation: str, noms: frozenset[str], methode: str, pair, serveur,
 
     # 2. qui parle
     relaye = any(e in en_tetes for e in EN_TETES_DE_RELAIS)
-    machine = (situation != "relais" and _boucle(pair) and _boucle(serveur) and not relaye
-               and hote[0] in HOTES_DE_LA_MACHINE)
+    # Dans un conteneur déclaré, la connexion ne dit rien : seul le nom d'appel reste (voir
+    # `selffarm_env.conteneur`, et ce que cette déclaration ne peut pas vérifier).
+    sur_place = (_boucle(pair) and _boucle(serveur)) or conteneur
+    machine = situation != "relais" and sur_place and not relaye and hote[0] in HOTES_DE_LA_MACHINE
     if situation == "local" and not machine:
         return Verdict(403, "cette installation ne sert que la machine où elle tourne")
     if situation == "reseau" and not machine and not _du_reseau_local(pair):
@@ -157,7 +159,7 @@ class Garde:
         serveur = (scope.get("server") or (None,))[0]
         verdict = Verdict(400, "en-tête répété") if doubles else juger(
             situation=selffarm_env.situation(), noms=selffarm_env.noms(), methode=scope["method"],
-            pair=pair, serveur=serveur, en_tetes=en_tetes)
+            pair=pair, serveur=serveur, en_tetes=en_tetes, conteneur=selffarm_env.conteneur())
         if verdict.statut != 200:
             log.info("refus %s : %s (%s %s, pair %s)", verdict.statut, verdict.motif,
                      scope["method"], scope.get("path"), pair)

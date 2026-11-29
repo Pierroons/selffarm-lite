@@ -67,6 +67,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SELFFARM_HOST=0.0.0.0 \
     SELFFARM_PORT=8001 \
     SELFFARM_ENV=prod \
+    SELFFARM_CONTENEUR=1 \
     SELFFARM_COMPTA_DB=/app/data/compta.db \
     SELFFARM_AIDES_CACHE=/app/data/aides
 
@@ -110,4 +111,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 
-CMD ["sh", "-c", "uvicorn webapp.main:app --host ${SELFFARM_HOST} --port ${SELFFARM_PORT} --proxy-headers --forwarded-allow-ips='*'"]
+# Aucun en-tête de relais n'est cru : « qui parle » ne se lit pas dans un en-tête.
+CMD ["sh", "-c", "uvicorn webapp.main:app --host ${SELFFARM_HOST} --port ${SELFFARM_PORT} --no-proxy-headers"]

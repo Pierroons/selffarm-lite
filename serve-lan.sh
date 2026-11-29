@@ -8,7 +8,7 @@
 # - SELFFARM_DATA_DIR=.selffarm-perso → BDD compta + parcelles + POS
 # - SELFFARM_AIDES_CACHE=.selffarm-perso/aides → cache catalogue aides
 #
-# uvicorn écoute sur 0.0.0.0:8003 pour être joignable depuis mobile/tablette LAN.
+# uvicorn écoute sur 0.0.0.0:8003 pour que le téléphone joigne sa caisse. La situation `reseau`\n# est déclarée : ce PC garde tout, le réseau local ne reçoit que la caisse du téléphone.
 
 set -e
 
@@ -80,7 +80,9 @@ exec env \
   SELFFARM_DATA_DIR="$DATA_DIR" \
   SELFFARM_AIDES_CACHE="$DATA_DIR/aides" \
   SELFFARM_HOST=0.0.0.0 \
+  SELFFARM_SITUATION=reseau \
   .venv/bin/uvicorn webapp.main:app \
     --host 0.0.0.0 \
+    --no-proxy-headers \
     --port "$PORT" \
     --reload

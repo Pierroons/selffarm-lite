@@ -45,7 +45,8 @@ def _publications() -> list[tuple[Path, str]]:
 
 def test_le_balayage_trouve_les_publications():
     vus = {f.name for f, _ in _publications()}
-    assert {"docker-compose.yml", "Dockerfile", "docker-build.yml", "INSTALL-DOCKER.md"} <= vus
+    # INSTALL-DOCKER.md ne montre plus aucune publication : il dit de ne pas toucher à celle du compose.
+    assert {"docker-compose.yml", "Dockerfile", "docker-build.yml"} <= vus
 
 
 def test_le_compose_ne_publie_que_sur_ce_pc():

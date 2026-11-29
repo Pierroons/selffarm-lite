@@ -161,27 +161,17 @@ docker compose down -v
 
 ## 6. Aller plus loin
 
-### Exposer sur le LAN
-Par défaut, SelfFarm ne répond qu'au PC qui le fait tourner. L'ouvrir au réseau local est un choix à faire
-toi-même, en connaissant ses limites :
+### Le téléphone et le réseau local : pas sous Docker
+Sous Docker, SelfFarm ne répond qu'au PC qui le fait tourner, par `http://localhost:8001`. **Ne change pas la
+ligne `ports` de `docker-compose.yml`.**
 
-> ⚠️ **SelfFarm n'a pas encore de mot de passe.** Une fois ouvert, n'importe quel appareil du même réseau lit et
-> modifie ta compta. Ouvre-le seulement sur le réseau de ta maison, jamais sur un wifi partagé (marché,
-> coopérative, gîte, café). Sous Linux, ne compte pas sur le pare-feu (ufw) pour le refermer : Docker publie le
-> port avant lui.
+Pourquoi : SelfFarm n'a pas de mot de passe, et reconnaît « ton PC » à la connexion elle-même. Dans un
+conteneur, cette connexion arrive toujours de Docker, jamais de ton navigateur : SelfFarm ne peut donc pas
+distinguer ton PC d'un autre appareil. Il se fie à la publication du port sur `127.0.0.1`. Si tu publies le
+port sur `0.0.0.0`, un appareil du réseau qui se présente sous le nom `localhost` a tous tes droits.
 
-Édite `docker-compose.yml`, change la ligne :
-```yaml
-    ports:
-      - "127.0.0.1:8001:8001"
-```
-en :
-```yaml
-    ports:
-      - "0.0.0.0:8001:8001"
-```
-Puis `docker compose up -d`, et depuis un autre poste : `http://IP-DU-PC-HOTE:8001`.
-Pour refermer, remets `127.0.0.1` et relance `docker compose up -d`.
+Pour la caisse sur téléphone, installe SelfFarm sans Docker (`install.sh`) et lance `serve-lan.sh` : ton PC
+garde tout, le téléphone ne reçoit que sa caisse.
 
 ### Fournir ta propre clé de session
 Sans rien configurer, SelfFarm tire sa clé au premier démarrage et la garde dans le volume. Pour la fournir toi-même, ajoute sous `environment:` :

@@ -81,3 +81,17 @@ def noms() -> frozenset[str]:
     adresse et de `localhost` (`SELFFARM_NOMS`, séparés par des virgules ou des blancs)."""
     brut = os.environ.get("SELFFARM_NOMS", "")
     return frozenset(n.strip().strip("\"'").lower().rstrip(".") for n in brut.replace(",", " ").split() if n.strip())
+
+
+
+def conteneur() -> bool:
+    """Vrai si l'application se déclare dans un conteneur (`SELFFARM_CONTENEUR=1`).
+
+    Dans un conteneur, l'écoute est large par construction et le pair est la passerelle,
+    jamais la boucle locale : l'application ne PEUT pas voir d'où vient une connexion.
+    Cette déclaration lui fait tenir pour « la machine » tout pair qui l'appelle sous un nom
+    local. C'est exact tant que le port n'est publié que sur la machine (`127.0.0.1:…`), ce
+    que fait le fichier de composition livré ; publié plus large, c'est faux, et
+    l'application ne peut pas le détecter.
+    """
+    return os.environ.get("SELFFARM_CONTENEUR", "").strip().strip("\"'").lower() in ("1", "oui", "true", "yes")

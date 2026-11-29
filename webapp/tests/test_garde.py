@@ -252,3 +252,66 @@ def test_une_ecoute_large_sans_situation_declaree_ne_demarre_pas(hote):
 def test_une_ecoute_declaree_ou_locale_demarre_sans_croire_d_en_tete_de_relais(env):
     r = _demarre(**env)
     assert r.returncode == 0 and r.stdout.split()[-3:] == ["LANCE", env.get("SELFFARM_HOST", "127.0.0.1"), "False"]
+
+
+# ── dans un conteneur, et ce que les lanceurs déclarent ───────────────────────
+PASSERELLE = "fd12:3456:789a::1"      # le pair qu'un conteneur voit : la passerelle, jamais la boucle
+
+
+def _en_conteneur(situation="local", hote="localhost:8001", **en_tetes):
+    brut = {b"host": hote.encode(), **{k.replace("_", "-").encode(): v.encode() for k, v in en_tetes.items()}}
+    return garde.juger(situation=situation, noms=NOMS, methode="GET", pair=PASSERELLE, serveur="fd12:3456:789a::9",
+                       en_tetes=brut, conteneur=True)
+
+
+def test_dans_un_conteneur_declare_la_machine_se_reconnait_a_son_nom_d_appel():
+    for hote in ("localhost:8001", "127.0.0.1:8001", "[::1]:8001"):
+        v = _en_conteneur(hote=hote)
+        assert v.statut == 200 and v.machine and not v.reduite, hote
+
+
+@pytest.mark.parametrize("cas", [
+    {"hote": "[fd12:3456:789a::9]:8001"},            # appelé par une adresse du réseau
+    {"hote": "ferme.exemple.invalid"},                # ou par un nom déclaré
+    {"x_forwarded_for": "127.0.0.1"},                 # ou à travers un relais
+])
+def test_dans_un_conteneur_un_autre_nom_ou_un_relais_n_est_pas_la_machine(cas):
+    assert _en_conteneur(**cas).statut == 403
+
+
+def test_la_declaration_de_conteneur_ne_vaut_pas_en_relais_ni_sans_elle():
+    assert _en_conteneur("relais").machine is False
+    sans = garde.juger(situation="local", noms=NOMS, methode="GET", pair=PASSERELLE, serveur="fd12:3456:789a::9",
+                       en_tetes={b"host": b"localhost:8001"})
+    assert sans.statut == 403
+
+
+@pytest.mark.parametrize("valeur, attendu", [("1", True), ("oui", True), (" TRUE ", True), ("0", False), ("", False), ("non", False)])
+def test_la_declaration_de_conteneur_se_lit_strictement(monkeypatch, valeur, attendu):
+    monkeypatch.setenv("SELFFARM_CONTENEUR", valeur)
+    assert selffarm_env.conteneur() is attendu
+
+
+def test_les_lanceurs_declarent_leur_situation_et_ne_croient_aucun_en_tete_de_relais():
+    lan = (RACINE / "serve-lan.sh").read_text(encoding="utf-8")
+    assert "SELFFARM_SITUATION=reseau" in lan and "--no-proxy-headers" in lan
+    image = (RACINE / "Dockerfile").read_text(encoding="utf-8")
+    assert "SELFFARM_CONTENEUR=1" in image and "--no-proxy-headers" in image
+    for fichier in (lan, image):
+        assert "forwarded-allow-ips" not in fichier and "--proxy-headers" not in fichier.replace("--no-proxy-headers", "")
+    composition = (RACINE / "docker-compose.yml").read_text(encoding="utf-8")
+    assert '"127.0.0.1:8001:8001"' in composition and "0.0.0.0:8001" not in composition
+    assert "0.0.0.0:8001:8001" not in (RACINE / "INSTALL-DOCKER.md").read_text(encoding="utf-8")
+
+
+def test_l_image_sert_son_pc_par_localhost_et_rien_a_qui_l_appelle_autrement(monkeypatch):
+    """Joué sur l'application : le navigateur du PC arrive par la passerelle, sous le nom `localhost`."""
+    monkeypatch.setenv("SELFFARM_ENV", "prod")
+    monkeypatch.setenv("SELFFARM_SITUATION", "")
+    monkeypatch.setenv("SELFFARM_CONTENEUR", "1")
+    pc = TestClient(app, base_url="http://localhost:8001", client=(PASSERELLE, 40000))
+    assert pc.get("/compta").status_code == 200 and pc.get("/healthz").status_code == 200
+    reseau = TestClient(app, base_url="http://[fd12:3456:789a::9]:8001", client=(PASSERELLE, 40000))
+    assert reseau.get("/compta").status_code == 403
+    monkeypatch.setenv("SELFFARM_CONTENEUR", "")
+    assert pc.get("/compta").status_code == 403
