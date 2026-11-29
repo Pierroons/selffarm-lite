@@ -88,6 +88,9 @@ log = logging.getLogger(__name__)
 # Borne d'un prix unitaire : la même que celle d'une écriture (`storage.MONTANT_MAX`),
 # redite ici parce que le hub de comptabilité est optionnel pour ce module.
 PRIX_MAX = Decimal(1_000_000_000)
+# Dix lignes à ce plafond, TVA comprise, restent sous la borne d'une écriture : sinon la
+# facture était numérotée et archivée pendant que son écriture était refusée, sans un mot.
+LIGNE_MAX = Decimal(10_000_000)
 
 router = APIRouter(prefix="/invoice", tags=["invoice"])
 
@@ -474,9 +477,9 @@ async def invoice_creer(request: Request):
             log.warning("Ligne de facture %s ignorée (saisie invalide)", i, exc_info=True)
             continue
         if (not pu_ht.is_finite() or not tva_pct.is_finite() or not 0 <= pu_ht <= PRIX_MAX
-                or not 0 <= tva_pct <= 100 or not 1 <= qte <= 1_000_000):
+                or not 0 <= tva_pct <= 100 or not 1 <= qte <= 1_000_000 or pu_ht * qte > LIGNE_MAX):
             raise HTTPException(status_code=422, detail=(
-                f"Ligne {i + 1} : quantité de 1 à 1 000 000, prix positif ou nul, TVA de 0 à 100 %. "
+                f"Ligne {i + 1} : quantité de 1 à 1 000 000, prix positif ou nul, total de ligne d'au plus 10 millions, TVA de 0 à 100 %. "
                 "Pour annuler une facture, on émet un avoir : un montant négatif n'en est pas un."))
         if regime["force_tva_pct"] is not None:
             tva_pct = regime["force_tva_pct"]

@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import shlex
 import stat
+import sys
 
 import pytest
 import self_backup
@@ -198,3 +199,96 @@ def test_la_facture_s_archive_la_ou_la_sauvegarde_lit(client, monkeypatch, tmp_p
     assert r.headers["content-type"] == "application/pdf"
     assert len(list(self_backup.factures_dir().glob("*.pdf"))) == 1
     assert self_backup.factures_dir() == tmp_path / "base" / "factures"
+
+
+def test_un_chemin_sous_un_disque_detecte_n_est_pas_ce_disque(pc, monkeypatch):
+    disque = pc / "disque"
+    (disque / "sous").mkdir(parents=True)
+    monkeypatch.setattr(self_backup, "list_external_mounts", lambda: [{"path": str(disque)}])
+    for chemin in (str(disque / "sous"), f"{disque}/../ailleurs", f"{disque}/", str(disque) + "x"):
+        assert self_backup.support_autorise(chemin) is False, chemin
+    assert self_backup.support_autorise(str(disque)) is True
+
+
+def test_la_restauration_refuse_le_dossier_avant_de_chercher_le_fichier(pc):
+    """Sans ce contrôle la route rend 404 « introuvable » : le refus doit être celui du support."""
+    cible = pc / "ailleurs" / self_backup.EXTERNAL_SUBDIR
+    cible.mkdir(parents=True)
+    (cible / "s.zip").write_bytes(b"PK")
+    with pytest.raises(ValueError, match="Support refusé"):
+        self_backup.restore_from_support(str(pc / "ailleurs"), "s.zip")
+
+
+def test_une_cle_deja_deposee_en_lecture_pour_tous_redevient_privee(pc, monkeypatch):
+    disque = pc / "disque"
+    depot = disque / self_backup.EXTERNAL_SUBDIR
+    depot.mkdir(parents=True)
+    (depot / "vault.key").write_text("ancienne")
+    (depot / "vault.key").chmod(0o644)
+    monkeypatch.setattr(self_backup, "list_external_mounts", lambda: [{"path": str(disque)}])
+    from self_backup.vault import get_or_create_vault_key
+    get_or_create_vault_key()
+    self_backup.backup_to_external(str(disque), version="test")
+    assert stat.S_IMODE((depot / "vault.key").stat().st_mode) == 0o600
+
+
+def test_un_dossier_de_depot_qui_est_un_lien_est_refuse(pc, monkeypatch):
+    disque = pc / "disque"
+    disque.mkdir()
+    ailleurs = pc / "ailleurs"
+    ailleurs.mkdir()
+    (disque / self_backup.EXTERNAL_SUBDIR).symlink_to(ailleurs)
+    monkeypatch.setattr(self_backup, "list_external_mounts", lambda: [{"path": str(disque)}])
+    with pytest.raises(ValueError, match="lien"):
+        self_backup.backup_to_external(str(disque), version="test")
+    assert list(ailleurs.iterdir()) == []
+
+
+def _ligne_de_cron(monkeypatch, **environnement):
+    ecrit = []
+    monkeypatch.setattr(self_backup, "_crontab_read", list)
+    monkeypatch.setattr(self_backup, "_crontab_write", ecrit.append)
+    for nom, valeur in environnement.items():
+        monkeypatch.setenv(nom, valeur)
+    self_backup.set_cron_schedule(hour=3)
+    return next(l for l in ecrit[-1] if self_backup.CRON_MARKER in l).split(None, 5)[5]
+
+
+def test_chaque_chemin_de_la_ligne_de_cron_tient_en_un_mot(pc, monkeypatch):
+    """Le dossier d'installation, l'interpréteur, le dossier de données, le journal et la
+    base : chacun avec une espace, chacun retrouvé entier une fois la ligne découpée par le shell."""
+    installe = pc / "mon dossier" / "modules" / "self_backup" / "__init__.py"
+    monkeypatch.setattr(self_backup, "__file__", str(installe))
+    monkeypatch.setattr(sys, "executable", str(pc / "mon venv" / "python3"))
+    commande = _ligne_de_cron(monkeypatch, SELFFARM_DATA_DIR=str(pc / "mes données"),
+                              SELFFARM_COMPTA_DB=str(pc / "ma base" / "compta.db"))
+    mots = shlex.split(commande.split(self_backup.CRON_MARKER)[0])
+    assert mots[:3] == ["cd", str(pc / "mon dossier"), "&&"]
+    assert f"SELFFARM_DATA_DIR={pc / 'mes données'}" in mots
+    assert f"SELFFARM_COMPTA_DB={pc / 'ma base' / 'compta.db'}" in mots      # la tâche lit la même base
+    assert str(pc / "mon venv" / "python3") in mots
+    assert str(pc / "mes données" / "autobackup.log") in mots
+
+
+def test_un_pourcent_dans_un_chemin_empeche_la_planification(pc, monkeypatch):
+    """cron coupe la commande au premier `%` : mieux vaut un refus qu'une ligne qui ne part jamais."""
+    with pytest.raises(ValueError, match="%"):
+        _ligne_de_cron(monkeypatch, SELFFARM_DATA_DIR=str(pc / "100%bio"))
+
+
+def test_la_sauvegarde_embarque_le_pdf_que_la_facture_vient_d_archiver(client, monkeypatch, tmp_path):
+    import io
+    import zipfile
+
+    from self_agri_book import storage
+    from self_agri_book.exploitation import mark_onboarding_done, save_exploitation
+    (tmp_path / "base").mkdir()
+    monkeypatch.setenv("SELFFARM_COMPTA_DB", str(tmp_path / "base" / "compta.db"))
+    monkeypatch.setenv("SELFFARM_DATA_DIR", str(tmp_path / "donnees"))
+    storage.init_db()
+    save_exploitation({"nom": "Ferme", "statut": "JA", "commune": "C", "saison_courante": 2026})
+    mark_onboarding_done()
+    client.post("/invoice/creer", data={"client_nom": "Client", "ligne_0_nom": "Miel", "ligne_0_qte": "1",
+                                        "ligne_0_pu_ht": "10", "ligne_0_tva_pct": "5.5"})
+    noms = zipfile.ZipFile(io.BytesIO(self_backup.make_backup(version="test")[0])).namelist()
+    assert len([n for n in noms if n.startswith("factures/") and n.endswith(".pdf")]) == 1

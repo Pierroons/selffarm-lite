@@ -46,6 +46,7 @@ from self_pos.services import cloture_session
 from self_pos.storage import (
     create_session,
     delete_produit,
+    delete_session,
     get_session,
     get_session_ouverte,
     list_produits,
@@ -317,7 +318,7 @@ async def api_pos_sync(session_id: int, request: Request):
             saved = save_vente(
                 session_id=session_id,
                 lignes=v.get("lignes", []),
-                total_ttc=float(v.get("total_ttc", 0)),
+                total_ttc=v.get("total_ttc", 0),
                 mode_paiement=v.get("mode_paiement", "especes"),
                 details_paiement=v.get("details_paiement"),
                 client_libelle=v.get("client_libelle"),
@@ -442,6 +443,30 @@ async def pos_import_marche(request: Request):
                "chargement_lignes": 0, "residus_lignes": 0,
                "ecriture_compta_id": None, "total_ttc": 0.0}
 
+    try:
+        _importer_contenu(session_id, data, summary)
+    except Exception as e:
+        delete_session(session_id)
+        log.warning("Import de marché refusé, session #%s retirée : %s", session_id, e)
+        raise HTTPException(status_code=400, detail="Fichier de marché illisible : une valeur n'a pas la forme attendue") from None
+
+    # Clôture session + génération écriture compta
+    try:
+        cloture_result = cloture_session(session_id)
+        summary["ecriture_compta_id"] = cloture_result.get("ecriture_id")
+        summary["total_ttc"] = cloture_result.get("total_ttc", summary["total_ttc"])
+    except Exception:
+        log.exception("Clôture après import-marche échouée")
+
+    log.info("Import marché session #%s : %d ventes, %d chargement, %d résidus, écriture #%s",
+             session_id, summary["ventes_creees"], summary["chargement_lignes"],
+             summary["residus_lignes"], summary["ecriture_compta_id"])
+
+    # Affiche page récap
+    return RedirectResponse(url=f"/pos/sessions/{session_id}/recap?imported=1", status_code=303)
+
+
+def _importer_contenu(session_id: int, data: dict, summary: dict) -> None:
     # Chargement
     chargement = data.get("chargement", [])
     if chargement and isinstance(chargement, list):
@@ -455,7 +480,7 @@ async def pos_import_marche(request: Request):
                 saved = save_vente(
                     session_id=session_id,
                     lignes=v.get("lignes", []),
-                    total_ttc=float(v.get("total_ttc", 0)),
+                    total_ttc=v.get("total_ttc", 0),
                     mode_paiement=v.get("mode_paiement", "especes"),
                     details_paiement=v.get("details_paiement"),
                     client_libelle=v.get("client_libelle"),
@@ -473,20 +498,6 @@ async def pos_import_marche(request: Request):
     if residus and isinstance(residus, list):
         summary["residus_lignes"] = replace_residus(session_id, residus)
 
-    # Clôture session + génération écriture compta
-    try:
-        cloture_result = cloture_session(session_id)
-        summary["ecriture_compta_id"] = cloture_result.get("ecriture_id")
-        summary["total_ttc"] = cloture_result.get("total_ttc", summary["total_ttc"])
-    except Exception:
-        log.exception("Clôture après import-marche échouée")
-
-    log.info("Import marché session #%s : %d ventes, %d chargement, %d résidus, écriture #%s",
-             session_id, summary["ventes_creees"], summary["chargement_lignes"],
-             summary["residus_lignes"], summary["ecriture_compta_id"])
-
-    # Affiche page récap
-    return RedirectResponse(url=f"/pos/sessions/{session_id}/recap?imported=1", status_code=303)
 
 
 # ============================================================

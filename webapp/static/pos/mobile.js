@@ -580,7 +580,7 @@ async function renderSessions() {
           <span class="lieu">${escapeHtml(s.lieu)}</span>
           <span class="total">${fmtEur(total)}</span>
         </div>
-        <div class="meta">${s.date_marche} · ${sVentes.length} vente${sVentes.length>1?'s':''} · ${escapeHtml(s.statut)}</div>
+        <div class="meta">${escapeHtml(s.date_marche)} · ${sVentes.length} vente${sVentes.length>1?'s':''} · ${escapeHtml(s.statut)}</div>
         ${s.statut === 'ouverte' ? `
           <button class="btn" style="margin-top:10px;" data-action="reprendre-session" data-id="${s.local_id}">Reprendre</button>
           <button class="btn btn-warn" style="margin-top:6px;" data-action="fin-marche-session" data-id="${s.local_id}">Fin de marché</button>
@@ -626,7 +626,7 @@ async function finMarcheSession(localId) {
   let html = `
     <div class="card">
       <h2>🎉 ${escapeHtml(s.lieu)}</h2>
-      <p>${s.date_marche} · ${ventes.length} ventes · <strong style="color:var(--accent-200);">${fmtEur(totalSession)}</strong></p>
+      <p>${escapeHtml(s.date_marche)} · ${ventes.length} ventes · <strong style="color:var(--accent-200);">${fmtEur(totalSession)}</strong></p>
     </div>
 
     <div class="card">

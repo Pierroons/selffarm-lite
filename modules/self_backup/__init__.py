@@ -34,6 +34,41 @@ ARCHIVE_ENTREES_MAX = 20_000
 ARCHIVE_DECOMPRESSEE_MAX = 512 * 1024 * 1024
 
 
+def _lire_membre(zf: zipfile.ZipFile, nom: str, reste: int) -> bytes:
+    """Décompresse un membre sans dépasser `reste` octets : la taille que l'index déclare
+    est une affirmation de l'archive, et un membre peut en produire bien davantage."""
+    with zf.open(nom) as f:
+        contenu = f.read(reste + 1)
+    if len(contenu) > reste:
+        raise ValueError("Archive invalide : contenu décompressé trop volumineux")
+    return contenu
+
+
+def _refuser_montants_non_numeriques(base: Path) -> None:
+    """La restauration fusionne en SQL, sans passer par l'enregistrement d'une écriture :
+    c'est ici que se refuse un montant qui n'est pas un nombre fini. Il ferait tomber pour
+    de bon le tableau de bord, l'écriture restaurée pouvant être verrouillée."""
+    from decimal import Decimal, InvalidOperation
+    k = sqlite3.connect(Path(base).resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        try:
+            lignes = k.execute("SELECT montant_ttc, montant_ht, montant_tva FROM ecritures_comptables")
+        except sqlite3.Error:
+            return                      # pas une base de l'application : la suite le dira
+        for ligne in lignes:
+            for valeur in ligne:
+                if valeur is None:
+                    continue
+                try:
+                    fini = Decimal(str(valeur)).is_finite()
+                except InvalidOperation:
+                    fini = False
+                if not fini:
+                    raise ValueError("Archive refusée : une écriture porte un montant qui n'est pas un nombre")
+    finally:
+        k.close()
+
+
 def _entier(valeur, nom: str) -> int:
     """Un entier du manifest ; un booléen, un flottant ou une chaîne n'en sont pas."""
     if isinstance(valeur, bool) or not isinstance(valeur, int):
@@ -274,7 +309,10 @@ def restore_from_bytes(zip_bytes: bytes, confirm_rollback: bool = False) -> dict
         if "manifest.json" not in names:
             raise ValueError("Archive invalide : manifest.json absent")
 
-        manifest = _lire_manifest(zf.read("manifest.json"))
+        reste = ARCHIVE_DECOMPRESSEE_MAX
+        brut = _lire_membre(zf, "manifest.json", reste)
+        reste -= len(brut)
+        manifest = _lire_manifest(brut)
         if manifest["manifest_version"] > MANIFEST_VERSION:
             raise ValueError(
                 f"Manifest version {manifest['manifest_version']} non supportée "
@@ -294,10 +332,14 @@ def restore_from_bytes(zip_bytes: bytes, confirm_rollback: bool = False) -> dict
                 f"restauration."
             )
 
-        db_bytes = zf.read("compta.db")
+        db_bytes = _lire_membre(zf, "compta.db", reste)
+        reste -= len(db_bytes)
         # PDF de factures archivés (optionnels, présents si backup B1+)
         facture_members = [n for n in names if n.startswith("factures/") and n.lower().endswith(".pdf")]
-        factures_data = {n: zf.read(n) for n in facture_members}
+        factures_data = {}
+        for n in facture_members:
+            factures_data[n] = _lire_membre(zf, n, reste)
+            reste -= len(factures_data[n])
         # Un fichier nommé .pdf qui n'en est pas un n'entre pas dans l'archive des factures.
         factures_data = {n: c for n, c in factures_data.items() if c.startswith(b"%PDF-")}
 
@@ -315,6 +357,7 @@ def restore_from_bytes(zip_bytes: bytes, confirm_rollback: bool = False) -> dict
         tf.write(db_bytes)
         tmp_path = Path(tf.name)
     try:
+        _refuser_montants_non_numeriques(tmp_path)
         result = restore_differential(tmp_path, target, confirm_rollback=confirm_rollback)
     finally:
         try:
@@ -516,6 +559,7 @@ def _support_ou_refus(mount_path: str) -> None:
 def _ecrire_prive(chemin: Path, contenu: bytes) -> None:
     """Écrit un fichier lisible de son seul propriétaire, sans suivre un lien posé là."""
     fd = os.open(chemin, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)      # le mode d'`open` ne vaut que pour un fichier créé
     with os.fdopen(fd, "wb") as f:
         f.write(contenu)
 
@@ -528,6 +572,8 @@ def backup_to_external(mount_path: str, version: str = "0.1.0-dev", keep: int = 
     if not mount.is_dir():
         raise ValueError(f"Disque externe introuvable / démonté : {mount_path}")
     dest_dir = mount / EXTERNAL_SUBDIR
+    if dest_dir.is_symlink():
+        raise ValueError(f"Dossier de sauvegarde refusé : {dest_dir} est un lien.")
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     zip_bytes, filename = make_backup(version=version)
@@ -679,9 +725,17 @@ def set_cron_schedule(hour: int, dow: str = "*", minute: int = 0) -> str:
     base_dir = Path(__file__).resolve().parents[2]  # racine du projet
     data_dir = os.environ.get("SELFFARM_DATA_DIR", str(Path.home() / ".selffarm"))
     log_path = str(Path(data_dir) / "autobackup.log")
+    base = os.environ.get("SELFFARM_COMPTA_DB", "")
+    if any(c in chemin for chemin in (str(base_dir), data_dir, python, base) for c in "%\n\r"):
+        # cron coupe la commande au premier `%`, que les guillemets du shell ne protègent pas
+        raise ValueError("planification impossible : un chemin de l'installation porte un « % » ou un saut de ligne")
+    # La tâche planifiée lit la même base que l'application.
+    variables = f"SELFFARM_DATA_DIR={shlex.quote(data_dir)} "
+    if base:
+        variables += f"SELFFARM_COMPTA_DB={shlex.quote(base)} "
     # Chaque chemin entre guillemets : un dossier d'installation qui porte une espace
     # donnait une ligne que le shell ne savait pas jouer, sous une route qui annonçait le succès.
-    cmd = (f"cd {shlex.quote(str(base_dir))} && SELFFARM_DATA_DIR={shlex.quote(data_dir)} PYTHONPATH=modules:. "
+    cmd = (f"cd {shlex.quote(str(base_dir))} && {variables}PYTHONPATH=modules:. "
            f"{shlex.quote(python)} -m self_backup.autobackup >> {shlex.quote(log_path)} 2>&1")
     cron_line = f"{int(minute)} {int(hour)} * * {dow}  {cmd}  {CRON_MARKER}"
     lines = [l for l in _crontab_read() if CRON_MARKER not in l]

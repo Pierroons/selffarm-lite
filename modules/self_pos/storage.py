@@ -274,6 +274,15 @@ def save_vente(
     return {"id": new_id, "session_id": session_id, "total_ttc": total_ttc, "mode_paiement": mode_paiement, "lignes": lignes}
 
 
+def delete_session(session_id: int) -> None:
+    """Retire une session et tout ce qui s'y rattache. Sert à défaire un import refusé."""
+    init_db()
+    with _conn() as c:
+        for table in ("pos_vente", "pos_chargement", "pos_residu_marche"):
+            c.execute(f"DELETE FROM {table} WHERE session_id = ?", (session_id,))
+        c.execute("DELETE FROM pos_session WHERE id = ?", (session_id,))
+
+
 def delete_vente(vente_id: int) -> bool:
     init_db()
     with _conn() as c:

@@ -63,3 +63,17 @@ def test_un_dossier_en_lecture_seule_ne_fait_pas_tomber_la_route(client, exemple
         assert _enregistre(client, "essai").status_code == 503
     finally:
         exemples.chmod(0o755)
+
+
+@pytest.mark.parametrize("nom", ["personnel-2027", "pierroons-essai", "mon-perso"])
+def test_un_nom_que_la_liste_cacherait_n_est_pas_enregistre(client, exemples, monkeypatch, nom):
+    """Sinon « enregistré » pour un scénario absent de la liste, au PDF en 404, et impossible à réécrire."""
+    monkeypatch.setattr(route_dnja, "_perso_env", lambda: False)
+    assert _enregistre(client, nom).status_code == 400
+    assert sorted(p.name for p in exemples.iterdir()) == [f"{SOURCE}.yaml"]
+
+
+def test_ce_qui_est_enregistre_est_liste(client, exemples, monkeypatch):
+    monkeypatch.setattr(route_dnja, "_perso_env", lambda: False)
+    assert _enregistre(client, "saison-2027").status_code == 200
+    assert "hypotheses-saison-2027" in {e["slug"] for e in route_dnja._list_examples()}

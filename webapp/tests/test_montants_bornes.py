@@ -105,3 +105,24 @@ def test_une_livraison_d_aliment_refuse_l_infini(champ, valeur):
     donnees[champ] = valeur
     with pytest.raises(ValueError, match="(?i)quantité|prix"):
         elevage.add_aliment(donnees)
+
+
+@pytest.mark.parametrize("valeur", ["-0.50", "-0.01", Decimal("-0.004")])
+def test_un_petit_montant_negatif_est_refuse_lui_aussi(valeur):
+    with pytest.raises(ValueError):
+        storage.montant_valide(valeur)
+
+
+def test_une_facture_dont_le_total_depasserait_la_borne_d_une_ecriture_n_est_pas_numerotee(client):
+    """Sinon la facture est émise et archivée pendant que son écriture est refusée."""
+    avant = len(storage.list_ecritures())
+    r = _facture(client, pu_ht="999999999", qte="1000")
+    assert r.status_code == 422
+    assert len(storage.list_ecritures()) == avant
+    assert _facture(client, pu_ht="10000000", qte="1").status_code == 200      # la borne d'une ligne
+
+
+def test_la_synchronisation_ne_prend_pas_un_booleen_pour_un_montant(client):
+    r = client.post("/api/pos/sessions/1/sync", json={"ventes": [{"total_ttc": True, "lignes": []}]})
+    assert r.status_code == 200 and r.json()["count"] == 0
+    assert "total_ttc" in r.json()["errors"][0]["error"]

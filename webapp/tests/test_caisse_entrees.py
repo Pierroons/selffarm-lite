@@ -19,9 +19,24 @@ STATIQUE = Path(__file__).resolve().parents[1] / "static" / "pos"
 def test_aucun_champ_n_est_insere_sans_echappement_dans_le_html(fichier):
     """Canari de forme : dans un gabarit de chaîne qui produit du HTML, une valeur du
     catalogue passe par `escapeHtml`."""
-    nus = [l.strip() for l in (STATIQUE / fichier).read_text(encoding="utf-8").splitlines()
-           if "<" in l and re.search(r"\$\{\s*[a-z]+\.(emoji|nom|unite|categorie)\b", l)]
-    assert nus == []
+    assert _champs_nus((STATIQUE / fichier).read_text(encoding="utf-8")) == []
+
+
+CHAMPS = "emoji|nom|unite|categorie|lieu|notes|date_marche|client_libelle|label"
+
+SANS_HTML = ("textContent", "filename", ".download")
+
+
+def _champs_nus(source: str) -> list[str]:
+    """Les `${objet.champ…}` d'un champ saisi qui ne passent pas par `escapeHtml`, où qu'ils
+    soient sur la ligne — sauf sur une ligne qui écrit du texte ou un nom de fichier, pas du HTML."""
+    return [l.strip() for l in source.splitlines()
+            if not any(m in l for m in SANS_HTML) and re.search(r"\$\{\s*\(?\s*[A-Za-z_]+\.(" + CHAMPS + r")\b", l)]
+
+
+def test_le_canari_de_forme_voit_un_champ_nu_seul_sur_sa_ligne():
+    assert _champs_nus("  ${p.emoji}\n") and _champs_nus("<b>${(p.emoji || 'x')}</b>")
+    assert not _champs_nus("<b>${escapeHtml(p.emoji)}</b>") and not _champs_nus("el.textContent = `${p.nom}`;")
 
 
 @pytest.mark.parametrize("saisi, attendu", [
@@ -74,3 +89,21 @@ def test_un_export_bien_forme_est_importe(client):
 def test_le_changement_de_vue_ne_redirige_que_dans_l_application(client, referer, attendu):
     r = client.get("/parametres/vue/full", headers={"Referer": referer}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == attendu
+
+
+@pytest.mark.parametrize("vente", [{"total_ttc": None}, {"total_ttc": [1]}, {"lignes": 3, "total_ttc": 1},
+                                   {"total_ttc": 1, "mode_paiement": 5}])
+def test_un_champ_d_une_autre_forme_ne_laisse_aucune_session(client, vente):
+    avant = len(pos.list_sessions())
+    r = _importe(client, {**BON, "ventes": [vente], "chargement": [{"produit_nom": 5}],
+                          "residus": [{"produit_nom": 5, "quantite": "x"}]})
+    assert r.status_code in (303, 400), r.text[:200]
+    if r.status_code == 400:
+        assert len(pos.list_sessions()) == avant
+
+
+def test_la_suppression_d_une_session_emporte_ses_ventes():
+    session = pos.create_session("2026-11-03", "Marché à défaire")
+    pos.save_vente(session_id=session["id"], lignes=[], total_ttc=2.0, mode_paiement="especes")
+    pos.delete_session(session["id"])
+    assert pos.get_session(session["id"]) is None and pos.list_ventes(session["id"]) == []

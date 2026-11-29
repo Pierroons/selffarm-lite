@@ -285,8 +285,10 @@ async def dnja_editor_save(request: Request):
     new_slug = re.sub(r"[^a-z0-9\-]", "-", new_slug.lower())
     new_slug = f"hypotheses-{new_slug}" if not new_slug.startswith("hypotheses-") else new_slug
 
-    if not _nom_servable(new_slug):
-        return HTMLResponse('<div class="card text-red-400">❌ Nom trop long ou invalide</div>', status_code=400)
+    if not _nom_servable(new_slug) or (_is_private_scenario(new_slug) and not _perso_env()):
+        # la règle de la liste et du chargeur : sinon « enregistré » pour un scénario qu'on ne reverra pas
+        return HTMLResponse('<div class="card text-red-400">❌ Nom trop long, invalide ou réservé '
+                            '(il ne peut contenir ni « perso » ni « pierroons »)</div>', status_code=400)
     h = await _apply_form_to_hypotheses(source_slug, form_data)
     dest = EXAMPLES_DIR / f"{new_slug}.yaml"
     # `mode="json"` : les énumérations deviennent des chaînes. En `python`, l'écriture

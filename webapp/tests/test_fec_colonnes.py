@@ -66,3 +66,23 @@ def test_un_siren_qui_n_en_est_pas_un_ne_part_pas_dans_le_nom_du_fichier(client,
 def test_un_siren_de_neuf_chiffres_est_garde(client):
     r = client.get("/compta/export-fec", params={"siren": "111222333"})
     assert r.headers["content-disposition"].startswith('attachment; filename="111222333FEC')
+
+
+@pytest.mark.parametrize("valeur", ["４１１", "41é", "411\x0b", "411\x85", "41_1", "41-1"])
+def test_un_code_est_fait_de_lettres_et_chiffres_ascii(valeur):
+    with pytest.raises(ValueError):
+        _ecrit(compte_debit=valeur)
+
+
+@pytest.mark.parametrize("caractere", ["\x00", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x1f", "\x7f", "\x85", "\u2028", "\u2029"])
+def test_l_export_retire_chaque_caractere_qui_coupe_une_ligne(caractere):
+    _ecrit(libelle="propre", source_id="controle" + repr(caractere))
+    with sqlite3.connect(storage._db_path()) as k:
+        cible = k.execute("SELECT MAX(id) FROM ecritures_comptables WHERE locked = 0").fetchone()[0]
+        k.execute("UPDATE ecritures_comptables SET libelle = ? WHERE id = ?", (f"a{caractere}b", cible))
+    assert caractere not in storage.export_fec()[1]
+
+
+@pytest.mark.parametrize("siren", ['123456789"; filename="autre.exe', "１２３４５６７８９", "123456789\n", "1234567890"])
+def test_un_siren_est_exactement_neuf_chiffres_ascii(siren):
+    assert storage.export_fec(siren=siren)[0].startswith("000000000FEC")

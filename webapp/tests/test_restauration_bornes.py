@@ -63,11 +63,16 @@ def test_un_module_nomme_par_l_archive_n_est_pas_importe(client, pc, tmp_path):
     assert temoin not in sys.modules
 
 
+def _paquets_inscrits(source: str) -> bool:
+    """Vrai si ce source APPELLE l'inscription (et ne fait pas que la définir)."""
+    return bool(re.search(r"(?<!def )\bregister_module_migrations\(", source))
+
+
 def test_la_liste_des_verticales_est_celle_des_paquets_qui_inscrivent_des_migrations():
     """La liste fermée ne doit pas dériver : une verticale neuve oubliée ici ne serait
     plus mise à niveau à la restauration, en silence."""
     inscrits = {f.parent.name for f in MODULES.glob("self_*/*.py")
-                if re.search(r"^register_module_migrations\(", f.read_text(encoding="utf-8"), re.MULTILINE)}
+                if "/tests/" not in f.as_posix() and _paquets_inscrits(f.read_text(encoding="utf-8"))}
     assert inscrits == set(storage.VERTICALES_CONNUES)
 
 
@@ -115,3 +120,51 @@ def test_un_faux_pdf_n_entre_pas_dans_l_archive_des_factures(client, pc):
                                           "factures/faux.pdf": b"<html><form action=/x>"}))
     assert r.status_code == 200
     assert sorted(p.name for p in (pc / "factures").glob("*")) == ["vrai.pdf"]
+
+
+def test_la_borne_compte_ce_qui_sort_pas_ce_que_l_index_declare(client, pc, monkeypatch):
+    """L'index d'une archive est une déclaration : un membre peut annoncer 4 Kio et en
+    produire des centaines de mégaoctets."""
+    archive = bytearray(_archive(base=bytes(2 * 1024 * 1024)))
+    index = zipfile.ZipFile(io.BytesIO(bytes(archive))).getinfo("compta.db")
+    faux = (4096).to_bytes(4, "little")
+    vrai = index.file_size.to_bytes(4, "little")
+    assert archive.count(vrai) >= 2                      # l'en-tête local et l'index central
+    menteuse = bytes(archive.replace(vrai, faux))
+    assert zipfile.ZipFile(io.BytesIO(menteuse)).getinfo("compta.db").file_size == 4096
+    monkeypatch.setattr(self_backup, "ARCHIVE_DECOMPRESSEE_MAX", 1024 * 1024)
+    lus = []
+    vraie_lecture = zipfile.ZipExtFile.read
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", lambda s, n=-1: lus.append(n) or vraie_lecture(s, n))
+    assert _envoie(client, menteuse).status_code == 400
+    assert lus and all(0 < n <= 1024 * 1024 + 1 for n in lus)      # jamais une lecture sans plafond
+
+
+def test_une_inscription_de_migrations_ecrite_autrement_est_vue():
+    """Le canari de la liste fermée lit toute inscription, où qu'elle soit écrite."""
+    assert _paquets_inscrits("def f():\n    storage.register_module_migrations('x', [])\n")
+    assert _paquets_inscrits("register_module_migrations(M, m)\n")
+    assert not _paquets_inscrits("def register_module_migrations(module, migrations):\n    pass\n")
+
+
+@pytest.mark.parametrize("valeur", ["NaN", "Infinity", "-Infinity", "abc"])
+def test_une_archive_au_montant_non_numerique_est_refusee_sans_rien_toucher(client, pc, tmp_path, valeur):
+    """La fusion se fait en SQL : sans ce refus, le montant entrait et le tableau de bord tombait."""
+    from datetime import date
+    from decimal import Decimal
+    storage.save_ecriture(date_operation=date(2026, 11, 2), journal="VEN", numero_piece="P-1", libelle="x",
+                          compte_debit="411", compte_credit="701", montant_ttc=Decimal(10),
+                          source_module="test", source_id="nan")
+    origine = zipfile.ZipFile(io.BytesIO(make_backup(version="test")[0]))
+    chemin = tmp_path / "piege.db"
+    chemin.write_bytes(origine.read("compta.db"))
+    k = sqlite3.connect(chemin)
+    for declencheur, in k.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
+        k.execute(f'DROP TRIGGER "{declencheur}"')
+    k.execute("UPDATE ecritures_comptables SET montant_ttc = ?", (valeur,))
+    k.commit()
+    k.close()
+    avant = (pc / "compta.db").read_bytes()
+    r = _envoie(client, _archive(base=chemin.read_bytes()))
+    assert r.status_code == 400 and "montant" in r.text
+    assert (pc / "compta.db").read_bytes() == avant
