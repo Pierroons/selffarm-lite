@@ -292,3 +292,20 @@ def test_la_sauvegarde_embarque_le_pdf_que_la_facture_vient_d_archiver(client, m
                                         "ligne_0_pu_ht": "10", "ligne_0_tva_pct": "5.5"})
     noms = zipfile.ZipFile(io.BytesIO(self_backup.make_backup(version="test")[0])).namelist()
     assert len([n for n in noms if n.startswith("factures/") and n.endswith(".pdf")]) == 1
+
+
+def test_en_demonstration_la_facture_n_ecrit_aucun_pdf_sur_le_disque(client, monkeypatch, tmp_path):
+    """Sur l'instance publique, tout visiteur émet une facture : rien ne doit s'y accumuler."""
+    import selffarm_env
+    from self_agri_book import storage
+    from self_agri_book.exploitation import mark_onboarding_done, save_exploitation
+    (tmp_path / "base").mkdir()
+    monkeypatch.setenv("SELFFARM_COMPTA_DB", str(tmp_path / "base" / "compta.db"))
+    storage.init_db()
+    save_exploitation({"nom": "Ferme", "statut": "JA", "commune": "C", "saison_courante": 2026})
+    mark_onboarding_done()
+    monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
+    r = client.post("/invoice/creer", data={"client_nom": "Client", "ligne_0_nom": "Miel", "ligne_0_qte": "1",
+                                            "ligne_0_pu_ht": "10", "ligne_0_tva_pct": "5.5"})
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
+    assert list(tmp_path.rglob("*.pdf")) == []

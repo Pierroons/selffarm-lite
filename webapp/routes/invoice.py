@@ -333,7 +333,9 @@ def _hook_compta_vente(data: dict, pdf_bytes: bytes | None = None) -> tuple[int 
 
         # Archivage du PDF émis (conformité conservation 10 ans + inclus au backup).
         # Ne JAMAIS écraser un PDF déjà archivé → préserve le document original signé.
-        if pdf_bytes and numero:
+        # Pas en démonstration : n'importe quel visiteur y émet une facture, et chaque PDF
+        # resterait sur le disque de l'instance publique.
+        if pdf_bytes and numero and not selffarm_env.est_demo():
             try:
                 # Le dossier que la sauvegarde lit : avec une base placée ailleurs que le
                 # dossier de données, les PDF s'archivaient hors de toute sauvegarde.
