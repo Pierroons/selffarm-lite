@@ -223,7 +223,11 @@ async def _apply_form_to_hypotheses(slug: str, form_data: dict) -> Hypotheses:
         if field == "surface_ha":
             d["activites"][idx]["surface_ha"] = value
         elif field == "quantite":
-            if float(value) > 0:
+            try:
+                positive = float(value) > 0
+            except ValueError:
+                raise HTTPException(422, "Quantité invalide : un nombre est attendu.") from None
+            if positive:
                 d["activites"][idx]["quantite_annuelle"] = value
         elif field == "prix":
             d["activites"][idx]["prix_vente_ht"] = value
@@ -234,7 +238,10 @@ async def _apply_form_to_hypotheses(slug: str, form_data: dict) -> Hypotheses:
     if "msa_exo" in form_data:
         d["cotisations_msa"]["exoneration_ja_active"] = form_data["msa_exo"] == "true"
 
-    return Hypotheses.model_validate(d)
+    try:
+        return Hypotheses.model_validate(d)
+    except ValueError as e:      # l'erreur de validation de pydantic en est une
+        raise HTTPException(422, f"Saisie invalide : {type(e).__name__}") from None
 
 
 @router.post("/editor/calcul", response_class=HTMLResponse)
@@ -245,7 +252,10 @@ async def dnja_editor_calcul(request: Request):
     if not source_slug:
         raise HTTPException(400, "source_slug manquant")
     h = await _apply_form_to_hypotheses(source_slug, form_data)
-    result = calculer(h)
+    try:
+        result = calculer(h)
+    except ArithmeticError:      # un prix ou une quantité hors de ce que le calcul sait porter
+        raise HTTPException(422, "Saisie hors bornes : le calcul ne peut pas être mené.") from None
     return templates.TemplateResponse(
         request, "dnja/_result.html",
         {
@@ -275,13 +285,25 @@ async def dnja_editor_save(request: Request):
     new_slug = re.sub(r"[^a-z0-9\-]", "-", new_slug.lower())
     new_slug = f"hypotheses-{new_slug}" if not new_slug.startswith("hypotheses-") else new_slug
 
+    if not _nom_servable(new_slug):
+        return HTMLResponse('<div class="card text-red-400">❌ Nom trop long ou invalide</div>', status_code=400)
     h = await _apply_form_to_hypotheses(source_slug, form_data)
     dest = EXAMPLES_DIR / f"{new_slug}.yaml"
+    # `mode="json"` : les énumérations deviennent des chaînes. En `python`, l'écriture
+    # YAML échouait à chaque appel, et la route n'avait jamais rien enregistré.
     yaml_text = yaml.safe_dump(
-        h.model_dump(mode="python"),
+        h.model_dump(mode="json"),
         default_flow_style=False, sort_keys=False, allow_unicode=True,
     )
-    dest.write_text(yaml_text, encoding="utf-8")
+    try:
+        with dest.open("x", encoding="utf-8") as f:      # jamais par-dessus un scénario existant
+            f.write(yaml_text)
+    except FileExistsError:
+        return HTMLResponse('<div class="card text-red-400">❌ Ce nom existe déjà — choisis-en un autre</div>',
+                            status_code=409)
+    except OSError:
+        return HTMLResponse('<div class="card text-red-400">❌ Ce dossier est en lecture seule sur cette '
+                            'installation</div>', status_code=503)
 
     return HTMLResponse(
         f'<div class="card text-green-400">✅ Scénario enregistré dans <code>{dest.name}</code>. '
