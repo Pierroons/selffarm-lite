@@ -1,0 +1,57 @@
+"""Ce que l'instance de démonstration publique ne sert pas : l'appairage et le coffre, ce
+qui décrit le réseau du serveur, et la description de ses routes."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import selffarm_env
+
+RACINE = Path(__file__).resolve().parents[2]
+
+FERMEES = [
+    ("GET", "/api/pos/hotspot-status"), ("GET", "/api/pos/qr-code"), ("GET", "/api/pos/qr-code?url=http://x.invalid"),
+    ("GET", "/pos/coffre/appairer"), ("POST", "/api/pos/pair"),
+    ("GET", "/api/pos/backup/manifest"), ("GET", "/api/pos/backup/download"),
+]
+
+
+@pytest.mark.parametrize("methode, chemin", FERMEES)
+def test_en_demonstration_la_route_n_existe_pas(client, monkeypatch, methode, chemin):
+    monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
+    r = client.request(methode, chemin, json={"token": "x"} if methode == "POST" else None)
+    assert r.status_code == 404, r.text[:120]
+    assert "192.168." not in r.text and "pair=" not in r.text
+
+
+@pytest.mark.parametrize("methode, chemin", [f for f in FERMEES if f[0] == "GET" and "backup" not in f[1]])
+def test_hors_demonstration_la_route_repond(client, methode, chemin):
+    """Le témoin : sans lui, un 404 venu d'ailleurs ferait passer le test précédent."""
+    attendu = (200, 404) if chemin.endswith("qr-code") else (200,)      # sans adresse du réseau, pas de QR par défaut
+    assert client.request(methode, chemin).status_code in attendu
+
+
+def test_en_demonstration_un_jeton_valide_n_ouvre_rien(client, monkeypatch):
+    from self_pos.devices import new_pair_token
+    jeton = new_pair_token()
+    monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
+    r = client.post("/api/pos/pair", json={"token": jeton})
+    assert r.status_code == 404 and "vault_key" not in r.text
+
+
+def _sonde(mode: str) -> list[str]:
+    code = ("import webapp.main as m; from fastapi.testclient import TestClient; c = TestClient(m.app); "
+            "print(*[c.get(p).status_code for p in ('/docs', '/redoc', '/openapi.json')])")
+    env = {**os.environ, "SELFFARM_ENV": mode, "PYTHONPATH": f"{RACINE / 'modules'}:{RACINE}"}
+    r = subprocess.run([sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True,
+                       env=env, cwd=RACINE, timeout=120, check=True)
+    return r.stdout.split()[-3:]
+
+
+def test_la_description_des_routes_n_est_pas_servie_en_demonstration():
+    assert _sonde("demo") == ["404", "404", "404"]
+    assert _sonde("prod")[0] == "200" and _sonde("prod")[2] == "200"      # le témoin

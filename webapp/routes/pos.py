@@ -728,9 +728,18 @@ async def api_pos_health():
     }, headers={"Access-Control-Allow-Origin": "*"})
 
 
+def _hors_demonstration() -> None:
+    """Ferme en démonstration ce qui décrit le serveur ou touche au coffre : l'instance
+    publique délivrait à tout visiteur un jeton d'appairage — donc la clé du coffre, puis la
+    base — et l'adresse de ses interfaces réseau."""
+    if selffarm_env.est_demo():
+        raise HTTPException(status_code=404, detail="Indisponible sur la démonstration publique.")
+
+
 @router.get("/api/pos/hotspot-status")
 async def api_pos_hotspot_status():
     """Détecte les IPs LAN du PC, classées par stabilité. Recommande la plus stable."""
+    _hors_demonstration()
     ips = _detect_lan_ips()
     # ips déjà trié : ethernet > usb > wifi. La 1ʳᵉ stable = recommandée.
     recommended = next((i for i in ips if i["stable"]), ips[0] if ips else None)
@@ -747,6 +756,7 @@ async def api_pos_hotspot_status():
 @router.get("/api/pos/qr-code")
 async def api_pos_qr_code(url: str | None = None):
     """Génère un QR SVG de l'URL fournie (ou IP courante par défaut)."""
+    _hors_demonstration()
     from io import BytesIO
 
     import segno
@@ -765,6 +775,7 @@ async def api_pos_qr_code(url: str | None = None):
 @router.post("/api/pos/pair")
 async def api_pos_pair(request: Request):
     """Appairage du coffre : le tel présente le jeton du QR, reçoit la clé de coffre."""
+    _hors_demonstration()
     from self_backup.vault import vault_key_b64, vault_key_id
     from self_pos.devices import consume_pair_token, register_device
     try:
@@ -787,6 +798,7 @@ async def api_pos_pair(request: Request):
 @router.get("/pos/coffre/appairer", response_class=HTMLResponse)
 async def pos_coffre_appairer(request: Request):
     """Page PC : génère un jeton + QR pour appairer le coffre de sauvegarde d'un tel."""
+    _hors_demonstration()
     from self_pos.devices import load_devices, new_pair_token
     token = new_pair_token()
     ips = _detect_lan_ips()
@@ -811,6 +823,7 @@ _POS_BACKUP_CORS = {
 async def api_pos_backup_manifest():
     """Empreinte du backup courant — le tel compare pour savoir s'il doit re-télécharger,
     et l'empreinte de la clé qui le chiffrera, pour savoir s'il saura le rendre."""
+    _hors_demonstration()
     from self_backup import _db_path, _file_sha256
     from self_backup.vault import vault_key_id
     db = _db_path()
@@ -828,6 +841,7 @@ async def api_pos_backup_manifest():
 @router.get("/api/pos/backup/download")
 async def api_pos_backup_download():
     """Sert le backup courant CHIFFRÉ (clé de coffre) à déposer sur le tel."""
+    _hors_demonstration()
     from self_backup import _db_path, _file_sha256, make_backup
     from self_backup.vault import encrypt
     db = _db_path()

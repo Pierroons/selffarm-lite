@@ -185,6 +185,8 @@ app = FastAPI(
     version=__version__,
     description="Modules agricoles JA — AGPL-3.0-or-later — partie de l'écosystème MySelf",
     lifespan=lifespan,
+    # La description de toutes les routes n'a rien à faire sur l'instance publique.
+    **({"docs_url": None, "redoc_url": None, "openapi_url": None} if ENV_NAME == "demo" else {}),
 )
 
 # Session middleware (pour wizard d'onboarding multi-étapes)
