@@ -47,3 +47,37 @@ def est_demo() -> bool:
 
 def est_perso() -> bool:
     return mode() == "perso"
+
+
+# ── Qui peut joindre l'application ────────────────────────────────────────────
+# L'application n'a pas de compte : qui la joint a tous les droits. La situation
+# dit d'où elle accepte d'être jointe, et c'est une déclaration de celui qui la lance.
+#   local   elle ne sert que la machine où elle tourne (défaut)
+#   reseau  la machine a tout ; le réseau local n'a que la caisse du téléphone
+#   relais  elle est derrière un frontal ou dans un conteneur : personne n'est « la machine »
+SITUATIONS = ("local", "reseau", "relais")
+SITUATION_DEFAUT = "local"
+
+
+def situation() -> str:
+    """La situation déclarée, parmi SITUATIONS. Une valeur inconnue vaut `local` : une
+    faute de frappe ferme. La démonstration impose `relais`, sans seconde variable à oublier."""
+    if est_demo():
+        return "relais"
+    brut = os.environ.get("SELFFARM_SITUATION", SITUATION_DEFAUT)
+    valeur = brut.strip().strip("\"'").strip().lower()
+    if valeur in SITUATIONS:
+        return valeur
+    cle = f"situation:{brut}"
+    if cle not in _deja_signale:
+        _deja_signale.add(cle)
+        log.warning("SELFFARM_SITUATION=%r n'est pas une situation connue %s : traitée comme %r",
+                    brut, SITUATIONS, SITUATION_DEFAUT)
+    return SITUATION_DEFAUT
+
+
+def noms() -> frozenset[str]:
+    """Les noms d'hôte sous lesquels l'application accepte d'être appelée, en plus d'une
+    adresse et de `localhost` (`SELFFARM_NOMS`, séparés par des virgules ou des blancs)."""
+    brut = os.environ.get("SELFFARM_NOMS", "")
+    return frozenset(n.strip().strip("\"'").lower().rstrip(".") for n in brut.replace(",", " ").split() if n.strip())

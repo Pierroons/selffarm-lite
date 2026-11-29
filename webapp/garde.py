@@ -1,0 +1,162 @@
+"""Qui parle à l'application — la garde, posée devant tout le reste.
+
+L'application n'a pas de compte : qui joint son port a tous les droits. La garde
+décide donc, avant la session, avant la moindre redirection et avant qu'un octet du
+corps soit lu, de trois choses lues sur la requête elle-même :
+
+1. **sous quel nom** on l'appelle — une adresse, `localhost` ou un nom déclaré. Seul un
+   nom peut pointer ailleurs que chez son propriétaire : c'est par là qu'une page d'un
+   autre site se fait passer pour l'application ;
+2. **d'où vient une écriture** — de l'application elle-même, jamais d'un autre site ;
+3. **qui parle** — la machine où elle tourne, ou quelqu'un d'autre.
+
+La décision est une fonction pure (`juger`), éprouvable sans lancer un gestionnaire.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+from dataclasses import dataclass
+
+import selffarm_env
+
+log = logging.getLogger(__name__)
+
+SANS_EFFET = frozenset({"GET", "HEAD", "OPTIONS"})
+# Un frontal ou un conteneur parle à la place de quelqu'un : avec l'un de ces en-têtes,
+# la requête ne vient pas de la machine elle-même, quel que soit son pair.
+EN_TETES_DE_RELAIS = (b"forwarded", b"x-forwarded-for", b"x-forwarded-host", b"x-forwarded-proto",
+                      b"x-real-ip", b"via")
+# `0.0.0.0` est ici un nom d'appel — l'adresse qu'affiche le serveur et que l'on clique —, pas une écoute.
+HOTES_DE_LA_MACHINE = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0"})
+
+
+@dataclass(frozen=True)
+class Verdict:
+    statut: int          # 200 : servie ; sinon le code du refus
+    motif: str = ""
+    machine: bool = False     # la requête vient de la machine où tourne l'application
+
+
+def _adresse(texte: str):
+    try:
+        ip = ipaddress.ip_address(texte)
+    except ValueError:
+        return None
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def decoupe_hote(valeur: str) -> tuple[str, str] | None:
+    """`Host` en (hôte, port). None si la forme n'est pas `hôte[:port]`."""
+    valeur = valeur.strip()
+    if not valeur or any(c in valeur for c in " \t/@\\"):
+        return None
+    if valeur.startswith("["):
+        fin = valeur.find("]")
+        if fin < 0:
+            return None
+        hote, reste = valeur[1:fin], valeur[fin + 1:]
+    elif valeur.count(":") > 1:
+        return None
+    else:
+        hote, _, reste = valeur.partition(":")
+        reste = ":" + reste if reste else ""
+    if reste and not (reste.startswith(":") and reste[1:].isdigit()):
+        return None
+    return hote.lower(), reste[1:]
+
+
+def hote_admis(hote: str, noms: frozenset[str]) -> bool:
+    return bool(hote) and (hote == "localhost" or _adresse(hote) is not None or hote in noms)
+
+
+def _boucle(texte) -> bool:
+    ip = _adresse(str(texte)) if texte else None
+    return ip is not None and ip.is_loopback
+
+
+def juger(*, situation: str, noms: frozenset[str], methode: str, pair, serveur,
+          en_tetes: dict[bytes, bytes]) -> Verdict:
+    """Le verdict d'une requête. `pair` et `serveur` sont les adresses de la connexion,
+    telles que le serveur les donne ; `en_tetes` porte les noms en minuscules."""
+    # 1. le nom d'appel
+    brut = en_tetes.get(b"host", b"").decode("latin-1")
+    hote = decoupe_hote(brut)
+    if hote is None or not hote_admis(hote[0], noms):
+        return Verdict(421, "nom d'hôte inconnu de cette installation")
+
+    # 2. qui parle
+    relaye = any(e in en_tetes for e in EN_TETES_DE_RELAIS)
+    machine = (situation != "relais" and _boucle(pair) and _boucle(serveur) and not relaye
+               and hote[0] in HOTES_DE_LA_MACHINE)
+    if situation == "local" and not machine:
+        return Verdict(403, "cette installation ne sert que la machine où elle tourne")
+
+    # 3. d'où vient la requête
+    site = en_tetes.get(b"sec-fetch-site", b"").decode("latin-1").lower()
+    if methode not in SANS_EFFET:
+        origine = en_tetes.get(b"origin")
+        if origine is None:
+            if site != "same-origin":
+                return Verdict(403, "écriture sans origine", machine)
+        elif not _meme_origine(origine.decode("latin-1"), brut, noms, situation):
+            return Verdict(403, "écriture venue d'un autre site", machine)
+    if site and site not in ("same-origin", "none"):
+        navigation = (methode == "GET"
+                      and en_tetes.get(b"sec-fetch-mode", b"").lower() == b"navigate"
+                      and en_tetes.get(b"sec-fetch-dest", b"").lower() == b"document")
+        if not navigation:
+            return Verdict(403, "requête émise par un autre site", machine)
+    return Verdict(200, machine=machine)
+
+
+def _meme_origine(origine: str, hote_brut: str, noms: frozenset[str], situation: str) -> bool:
+    schema, sep, reste = origine.strip().partition("://")
+    if not sep or schema.lower() not in ("http", "https") or "/" in reste:
+        return False
+    if reste.lower() == hote_brut.strip().lower():
+        return True
+    # Derrière un frontal, `Host` peut avoir été réécrit : l'origine vaut alors par son nom déclaré.
+    cible = decoupe_hote(reste)
+    return situation == "relais" and cible is not None and cible[0] in noms
+
+
+class Garde:
+    """Intergiciel ASGI. Il se pose EN DERNIER, donc le plus à l'extérieur."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        en_tetes: dict[bytes, bytes] = {}
+        doubles = False
+        for nom, valeur in scope.get("headers", ()):
+            nom = nom.lower()
+            doubles = doubles or (nom in (b"host", b"origin") and nom in en_tetes)
+            en_tetes.setdefault(nom, valeur)
+        pair = (scope.get("client") or (None,))[0]
+        serveur = (scope.get("server") or (None,))[0]
+        verdict = Verdict(400, "en-tête répété") if doubles else juger(
+            situation=selffarm_env.situation(), noms=selffarm_env.noms(), methode=scope["method"],
+            pair=pair, serveur=serveur, en_tetes=en_tetes)
+        if verdict.statut != 200:
+            log.info("refus %s : %s (%s %s, pair %s)", verdict.statut, verdict.motif,
+                     scope["method"], scope.get("path"), pair)
+            await _refuser(send, verdict)
+            return
+        scope.setdefault("state", {})["machine"] = verdict.machine
+        await self.app(scope, receive, send)
+
+
+async def _refuser(send, verdict: Verdict) -> None:
+    aide = ("\nSur la machine où tourne SelfFarm, ouvre l'adresse http://localhost suivie du port."
+            if verdict.statut == 403 else "")
+    corps = f"Refusé : {verdict.motif}.{aide}\n".encode()
+    await send({"type": "http.response.start", "status": verdict.statut, "headers": [
+        (b"content-type", b"text/plain; charset=utf-8"), (b"content-length", str(len(corps)).encode()),
+        (b"x-content-type-options", b"nosniff"), (b"cache-control", b"no-store")]})
+    await send({"type": "http.response.body", "body": corps})

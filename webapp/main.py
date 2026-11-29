@@ -30,6 +30,7 @@ import selffarm_env
 from self_agri_book.exploitation import get_exploitation, is_onboarding_done
 
 from webapp import __version__, modules_catalog
+from webapp.garde import Garde
 from webapp.icons import icon_svg
 from webapp.modules_state import (
     active_module_id,
@@ -287,6 +288,11 @@ async def security_headers(request: Request, call_next):
     return resp
 
 
+# La garde se pose APRÈS toutes les autres couches : la dernière ajoutée est la plus
+# extérieure, et elle doit juger avant la session et avant la redirection d'installation.
+app.add_middleware(Garde)
+
+
 # Static
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_DIR.mkdir(exist_ok=True)
@@ -315,12 +321,26 @@ def healthz():
 
 
 def main_cli():
+    import ipaddress
+
     import uvicorn
+    hote = os.environ.get("SELFFARM_HOST", "127.0.0.1")
+    try:
+        large = not ipaddress.ip_address(hote).is_loopback
+    except ValueError:
+        large = hote != "localhost"
+    if large and selffarm_env.situation() == "local":
+        raise SystemExit(
+            f"Refus de démarrer : SELFFARM_HOST={hote} ouvre l'application au-delà de cette machine, "
+            "sans dire dans quelle situation. Déclare SELFFARM_SITUATION=reseau (un téléphone sur le "
+            "réseau local) ou SELFFARM_SITUATION=relais (derrière un frontal ou dans un conteneur).")
     uvicorn.run(
         "webapp.main:app",
         host=os.environ.get("SELFFARM_HOST", "127.0.0.1"),
         port=int(os.environ.get("SELFFARM_PORT", "8001")),
         reload=False,
+        # Aucun en-tête de relais n'est cru : « qui parle » se lit sur la connexion.
+        proxy_headers=False,
     )
 
 

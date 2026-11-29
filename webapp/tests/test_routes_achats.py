@@ -13,7 +13,7 @@ from self_pa.models import CanalReception, FactureRecue, PartieFacture
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, navigateur_de_la_machine):
     """App réelle sur une base neuve à chaque test.
 
     `SELFFARM_COMPTA_DB` est relu à chaque accès (contrairement à
@@ -40,7 +40,7 @@ def client(tmp_path, monkeypatch):
 
     from webapp.main import app
 
-    with TestClient(app) as c:
+    with TestClient(app, **navigateur_de_la_machine) as c:
         yield c
 
 

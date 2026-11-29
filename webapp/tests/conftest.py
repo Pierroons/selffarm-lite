@@ -54,9 +54,21 @@ def _exploitation_prete():
         mark_onboarding_done()
 
 
+# Le client de test se présente comme le navigateur de la machine où tourne l'application :
+# la garde (`webapp/garde.py`) ne sert tout qu'à lui, et n'accepte une écriture que de sa propre origine.
+ORIGINE = "http://127.0.0.1:8001"
+NAVIGATEUR_DE_LA_MACHINE = {"base_url": ORIGINE, "client": ("127.0.0.1", 50000), "headers": {"Origin": ORIGINE}}
+
+
+@pytest.fixture
+def navigateur_de_la_machine() -> dict:
+    """Les réglages d'un client de test qui construit le sien."""
+    return dict(NAVIGATEUR_DE_LA_MACHINE)
+
+
 @pytest.fixture
 def client():
-    return TestClient(app)
+    return TestClient(app, **NAVIGATEUR_DE_LA_MACHINE)
 
 
 # Seul scénario d'exemple versionné : les scénarios nominatifs sont exclus du

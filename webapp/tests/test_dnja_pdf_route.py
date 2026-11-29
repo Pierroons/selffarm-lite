@@ -45,8 +45,8 @@ async def _get(client: httpx.AsyncClient, url: str, fins: dict, nom: str):
 def test_les_autres_pages_repondent_pendant_un_rendu(rendu_lent):
     async def scenario():
         fins: dict[str, float] = {}
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8001") as c:
             pdf = asyncio.create_task(_get(c, f"/dnja/pdf?example={SCENARIO}", fins, "pdf"))
             await asyncio.sleep(0.1)
             sante = await _get(c, "/healthz", fins, "healthz")
@@ -60,8 +60,8 @@ def test_les_autres_pages_repondent_pendant_un_rendu(rendu_lent):
 
 def test_les_rendus_passent_un_par_un(rendu_lent):
     async def scenario():
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8001") as c:
             reponses = await asyncio.gather(*[c.get(f"/dnja/pdf?example={SCENARIO}") for _ in range(3)])
         assert all(r.status_code == 200 for r in reponses)
 

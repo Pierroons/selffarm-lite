@@ -44,9 +44,14 @@ def test_en_demonstration_un_jeton_valide_n_ouvre_rien(client, monkeypatch):
 
 
 def _sonde(mode: str) -> list[str]:
-    code = ("import webapp.main as m; from fastapi.testclient import TestClient; c = TestClient(m.app); "
+    # La démonstration est derrière un frontal : on l'appelle sous son nom déclaré. Ailleurs,
+    # le client est le navigateur de la machine.
+    appel = ("base_url='http://demo.exemple.invalid'" if mode == "demo"
+             else "base_url='http://127.0.0.1:8001', client=('127.0.0.1', 50000)")
+    code = (f"import webapp.main as m; from fastapi.testclient import TestClient; c = TestClient(m.app, {appel}); "
             "print(*[c.get(p).status_code for p in ('/docs', '/redoc', '/openapi.json')])")
-    env = {**os.environ, "SELFFARM_ENV": mode, "PYTHONPATH": f"{RACINE / 'modules'}:{RACINE}"}
+    env = {**os.environ, "SELFFARM_ENV": mode, "SELFFARM_NOMS": "demo.exemple.invalid",
+           "PYTHONPATH": f"{RACINE / 'modules'}:{RACINE}"}
     r = subprocess.run([sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True,
                        env=env, cwd=RACINE, timeout=120, check=True)
     return r.stdout.split()[-3:]

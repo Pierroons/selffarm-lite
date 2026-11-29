@@ -83,8 +83,8 @@ def test_un_export_bien_forme_est_importe(client):
 
 
 @pytest.mark.parametrize("referer, attendu", [
-    ("https://site-tiers.invalid/page", "/"), ("http://testserver/parcelles?x=1", "/parcelles"),
-    ("http://testserver//site-tiers.invalid", "/"), ("", "/"), ("javascript:alert(1)", "/"),
+    ("https://site-tiers.invalid/page", "/"), ("http://127.0.0.1:8001/parcelles?x=1", "/parcelles"),
+    ("http://127.0.0.1:8001//site-tiers.invalid", "/"), ("", "/"), ("javascript:alert(1)", "/"),
 ])
 def test_le_changement_de_vue_ne_redirige_que_dans_l_application(client, referer, attendu):
     r = client.get("/parametres/vue/full", headers={"Referer": referer}, follow_redirects=False)

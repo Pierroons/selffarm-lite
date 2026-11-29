@@ -1,0 +1,226 @@
+"""La garde : sous quel nom on appelle l'application, d'où vient une écriture, qui parle.
+La décision est une fonction pure, éprouvée ici sans lancer un gestionnaire, puis jouée
+sur l'application entière pour montrer qu'elle est bien devant tout le reste."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import selffarm_env
+from fastapi.testclient import TestClient
+
+from webapp import garde
+from webapp.main import app
+
+RACINE = Path(__file__).resolve().parents[2]
+ICI = "127.0.0.1:8001"
+NOMS = frozenset({"ferme.exemple.invalid"})
+
+
+def juge(situation="local", methode="GET", pair="127.0.0.1", serveur="127.0.0.1", hote=ICI, **en_tetes):
+    brut = {b"host": hote.encode()} if hote is not None else {}
+    brut.update({k.replace("_", "-").encode(): v.encode() for k, v in en_tetes.items()})
+    return garde.juger(situation=situation, noms=NOMS, methode=methode, pair=pair, serveur=serveur, en_tetes=brut)
+
+
+# ── 1. le nom d'appel ─────────────────────────────────────────────────────────
+@pytest.mark.parametrize("hote", [
+    "site-tiers.invalid", "127.0.0.1.site-tiers.invalid", "localhost.", "localhost.site-tiers.invalid", "",
+    "2130706433", "0x7f.1", "127.1", "ferme.exemple.invalid.site-tiers.invalid", "a b", "x@127.0.0.1",
+    "127.0.0.1:80:80", "[::1", "127.0.0.1:abc", "127.0.0.1/", None,
+])
+@pytest.mark.parametrize("situation", garde.selffarm_env.SITUATIONS)
+def test_un_nom_d_appel_inconnu_est_refuse_dans_toutes_les_situations(hote, situation):
+    assert juge(situation, hote=hote).statut == 421
+
+
+@pytest.mark.parametrize("hote", ["127.0.0.1", "127.0.0.1:8001", "localhost:8001", "LOCALHOST", "[::1]:8001",
+                                  "198.51.100.7:8003", "ferme.exemple.invalid", "Ferme.Exemple.Invalid:443"])
+def test_une_adresse_localhost_ou_un_nom_declare_passe_le_nom_d_appel(hote):
+    assert juge("relais", hote=hote).statut == 200
+
+
+# ── 2. qui parle ──────────────────────────────────────────────────────────────
+def test_la_machine_est_une_connexion_de_la_boucle_a_la_boucle():
+    assert juge("local").machine and juge("reseau").machine
+    assert juge("reseau", pair="::1", serveur="::1", hote="[::1]:8001").machine
+    assert juge("reseau", pair="::ffff:127.0.0.1").machine
+
+
+@pytest.mark.parametrize("cas", [
+    {"pair": "198.51.100.7"},                                           # un appareil du réseau
+    {"pair": "198.51.100.7", "hote": "127.0.0.1:8001"},                 # … qui forge le nom d'appel
+    {"pair": "198.51.100.7", "x_forwarded_for": "127.0.0.1"},           # … ou un en-tête de relais
+    {"serveur": "198.51.100.2", "hote": "198.51.100.2:8001"},           # la machine par son adresse du réseau
+    {"x_forwarded_for": "203.0.113.9"}, {"forwarded": "for=203.0.113.9"}, {"x_real_ip": "203.0.113.9"},
+    {"via": "1.1 frontal"}, {"x_forwarded_proto": "https"}, {"x_forwarded_host": "x"},   # un frontal local
+    {"hote": "ferme.exemple.invalid"},                                   # la boucle, sous un nom déclaré
+    {"pair": None}, {"pair": "pas-une-adresse"}, {"serveur": None},
+])
+def test_ce_qui_n_est_pas_la_machine_ne_l_est_dans_aucune_situation(cas):
+    assert juge("local", **cas).statut == 403
+    v = juge("reseau", **cas)
+    assert v.statut == 200 and v.machine is False
+
+
+def test_une_adresse_v4_ecrite_en_v6_est_jugee_comme_la_v4():
+    """Selon la version de Python, `is_loopback` ne voit pas la boucle sous sa forme mappée."""
+    import ipaddress
+    assert garde._adresse("::ffff:127.0.0.1") == ipaddress.ip_address("127.0.0.1")
+    assert garde._adresse("::ffff:198.51.100.7") == ipaddress.ip_address("198.51.100.7")
+
+
+def test_en_relais_personne_n_est_la_machine():
+    v = juge("relais")
+    assert v.statut == 200 and v.machine is False
+
+
+# ── 3. d'où vient la requête ──────────────────────────────────────────────────
+@pytest.mark.parametrize("en_tetes", [
+    {"origin": "https://site-tiers.invalid"}, {"origin": "http://127.0.0.1:9999"}, {"origin": "null"},
+    {"origin": "http://localhost:8001"}, {"origin": "https://127.0.0.1:8001/x"}, {"origin": "127.0.0.1:8001"},
+    {}, {"sec_fetch_site": "cross-site"}, {"sec_fetch_site": "same-site"}, {"sec_fetch_site": "none"},
+    {"origin": f"http://{ICI}", "sec_fetch_site": "cross-site"}, {"origin": "http://ferme.exemple.invalid"},
+])
+@pytest.mark.parametrize("methode", ["POST", "PUT", "DELETE", "PATCH"])
+def test_une_ecriture_qui_ne_vient_pas_de_l_application_est_refusee(en_tetes, methode):
+    assert juge("local", methode, **en_tetes).statut == 403
+
+
+@pytest.mark.parametrize("en_tetes", [
+    {"origin": f"http://{ICI}"}, {"origin": f"HTTP://{ICI}"}, {"sec_fetch_site": "same-origin"},
+    {"origin": f"http://{ICI}", "sec_fetch_site": "same-origin"},
+])
+def test_une_ecriture_de_meme_origine_passe(en_tetes):
+    assert juge("local", "POST", **en_tetes).statut == 200
+
+
+def test_derriere_un_frontal_l_origine_vaut_par_son_nom_declare():
+    assert juge("relais", "POST", hote="127.0.0.1:8004", origin="https://ferme.exemple.invalid").statut == 200
+    assert juge("relais", "POST", hote="127.0.0.1:8004", origin="https://site-tiers.invalid").statut == 403
+    assert juge("reseau", "POST", hote="127.0.0.1:8004", origin="https://ferme.exemple.invalid").statut == 403
+
+
+@pytest.mark.parametrize("en_tetes, attendu", [
+    ({"sec_fetch_site": "cross-site", "sec_fetch_mode": "no-cors", "sec_fetch_dest": "image"}, 403),
+    ({"sec_fetch_site": "cross-site", "sec_fetch_mode": "cors", "sec_fetch_dest": "empty"}, 403),
+    ({"sec_fetch_site": "same-site", "sec_fetch_mode": "navigate", "sec_fetch_dest": "iframe"}, 403),
+    ({"sec_fetch_site": "cross-site", "sec_fetch_mode": "navigate", "sec_fetch_dest": "document"}, 200),
+    ({"sec_fetch_site": "none", "sec_fetch_mode": "navigate", "sec_fetch_dest": "document"}, 200),
+    ({"sec_fetch_site": "same-origin"}, 200), ({}, 200),
+])
+def test_une_lecture_emise_par_un_autre_site_n_est_servie_que_si_c_est_un_lien_suivi(en_tetes, attendu):
+    assert juge("local", "GET", **en_tetes).statut == attendu
+
+
+# ── la garde est devant tout le reste ─────────────────────────────────────────
+MACHINE = {"base_url": f"http://{ICI}", "client": ("127.0.0.1", 50000)}
+
+
+def test_un_formulaire_d_un_autre_site_n_ecrit_rien(monkeypatch):
+    import self_backup
+    monkeypatch.setattr(self_backup, "set_cron_schedule", lambda **k: pytest.fail("planification demandée"))
+    c = TestClient(app, **MACHINE, follow_redirects=False)
+    r = c.post("/backup/planifier", data={"hour": "3"}, headers={"Origin": "https://site-tiers.invalid"})
+    assert r.status_code == 403
+    assert c.post("/backup/planifier", data={"hour": "3"}).status_code == 403          # sans origine
+
+
+def test_la_meme_ecriture_passe_depuis_l_application(monkeypatch):
+    import self_backup
+    vues = []
+    monkeypatch.setattr(self_backup, "set_cron_schedule", lambda **k: vues.append(k))
+    c = TestClient(app, **MACHINE, follow_redirects=False)
+    assert c.post("/backup/planifier", data={"hour": "3"}, headers={"Origin": f"http://{ICI}"}).status_code == 303
+    assert len(vues) == 1
+
+
+def test_sous_un_autre_nom_rien_n_est_servi_pas_meme_une_page_absente():
+    c = TestClient(app, base_url="http://site-tiers.invalid", client=("127.0.0.1", 50000))
+    for chemin in ("/", "/backup/download", "/static/pos/mobile.js", "/n-existe-pas"):
+        assert c.get(chemin).status_code == 421, chemin
+
+
+def test_un_appareil_du_reseau_n_a_rien_d_une_installation_locale():
+    c = TestClient(app, base_url="http://198.51.100.2:8001", client=("198.51.100.7", 40000), follow_redirects=False)
+    for chemin in ("/", "/backup/download", "/pos/mobile", "/healthz", "/n-existe-pas"):
+        r = c.get(chemin)
+        assert r.status_code == 403 and "set-cookie" not in r.headers, chemin
+
+
+def test_un_refus_ne_lit_pas_le_corps():
+    """La garde répond avant que le serveur ait lu un octet d'un envoi de plusieurs mégaoctets."""
+    import asyncio
+    lus = []
+
+    async def recevoir():
+        lus.append(1)
+        return {"type": "http.request", "body": b"x" * 1024, "more_body": True}
+
+    envoye = []
+
+    async def envoyer(message):
+        envoye.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/backup/restore", "client": ("198.51.100.7", 1),
+             "server": ("198.51.100.2", 8001), "headers": [(b"host", b"198.51.100.2:8001")]}
+    asyncio.run(garde.Garde(app)(scope, recevoir, envoyer))
+    assert envoye[0]["status"] == 403 and lus == []
+
+
+def test_un_en_tete_d_hote_repete_est_refuse():
+    import asyncio
+    envoye = []
+
+    async def envoyer(message):
+        envoye.append(message)
+
+    scope = {"type": "http", "method": "GET", "path": "/", "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 8001),
+             "headers": [(b"host", b"127.0.0.1:8001"), (b"host", b"site-tiers.invalid")]}
+    asyncio.run(garde.Garde(app)(scope, None, envoyer))
+    assert envoye[0]["status"] == 400
+
+
+# ── les situations ────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("valeur, attendue", [("reseau", "reseau"), (" RESEAU ", "reseau"), ("'relais'", "relais"),
+                                              ("resau", "local"), ("", "local"), ("lan", "local")])
+def test_une_situation_inconnue_ferme(monkeypatch, valeur, attendue):
+    monkeypatch.setenv("SELFFARM_ENV", "prod")
+    monkeypatch.setenv("SELFFARM_SITUATION", valeur)
+    assert selffarm_env.situation() == attendue
+
+
+def test_la_demonstration_impose_le_relais(monkeypatch):
+    monkeypatch.setenv("SELFFARM_ENV", "demo")
+    monkeypatch.setenv("SELFFARM_SITUATION", "local")
+    assert selffarm_env.situation() == "relais"
+
+
+def test_les_noms_declares_se_lisent_sans_egard_a_la_forme(monkeypatch):
+    monkeypatch.setenv("SELFFARM_NOMS", " Ferme.Exemple.Invalid. , autre.invalid  'x.invalid'")
+    assert selffarm_env.noms() == {"ferme.exemple.invalid", "autre.invalid", "x.invalid"}
+
+
+def _demarre(**env) -> subprocess.CompletedProcess:
+    code = "import uvicorn, webapp.main as m; uvicorn.run = lambda *a, **k: print('LANCE', k.get('host'), k.get('proxy_headers')); m.main_cli()"
+    return subprocess.run([sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True, timeout=120,
+                          check=False, cwd=RACINE, env={**os.environ, "SELFFARM_ENV": "prod", "SELFFARM_SITUATION": "",
+                                           "PYTHONPATH": f"{RACINE / 'modules'}:{RACINE}", **env})
+
+
+@pytest.mark.parametrize("hote", ["0.0.0.0", "198.51.100.2", "::", "mon-pc"])
+def test_une_ecoute_large_sans_situation_declaree_ne_demarre_pas(hote):
+    r = _demarre(SELFFARM_HOST=hote)
+    assert r.returncode != 0 and "LANCE" not in r.stdout and "SELFFARM_SITUATION" in r.stderr
+
+
+@pytest.mark.parametrize("env", [{"SELFFARM_HOST": "127.0.0.1"}, {"SELFFARM_HOST": "localhost"}, {},
+                                 {"SELFFARM_HOST": "0.0.0.0", "SELFFARM_SITUATION": "reseau"},
+                                 {"SELFFARM_HOST": "0.0.0.0", "SELFFARM_SITUATION": "relais"}])
+def test_une_ecoute_declaree_ou_locale_demarre_sans_croire_d_en_tete_de_relais(env):
+    r = _demarre(**env)
+    assert r.returncode == 0 and r.stdout.split()[-3:] == ["LANCE", env.get("SELFFARM_HOST", "127.0.0.1"), "False"]
