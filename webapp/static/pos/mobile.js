@@ -269,7 +269,7 @@ async function renderCaisse() {
     const btn = document.createElement('button');
     btn.className = 'produit-btn';
     btn.innerHTML = `
-      <div class="emoji">${p.emoji || '🌿'}</div>
+      <div class="emoji">${escapeHtml(p.emoji || '🌿')}</div>
       <div class="nom">${escapeHtml(p.nom)}</div>
       <div class="prix">${fmtEur(p.prix_unitaire)}</div>
       ${reste !== null ? `<div class="stock-info">${reste.toFixed(1)} / ${charged} ${escapeHtml(p.unite)}</div>` : `<div class="stock-info">/ ${escapeHtml(p.unite)}</div>`}
@@ -387,7 +387,7 @@ function renderPanier() {
   div.innerHTML = `
     ${lignes.map(l => `
       <div class="panier-row">
-        <span class="emo">${l.emoji || '🌿'}</span>
+        <span class="emo">${escapeHtml(l.emoji || '🌿')}</span>
         <div class="info">
           <div class="nom-l">${escapeHtml(l.nom)}</div>
           <div class="meta-l">${fmtEur(l.prix)} / ${escapeHtml(l.unite)}</div>
@@ -486,7 +486,7 @@ async function renderCatalogue() {
       const checked = !!chg;
       html += `
         <div class="toggle-row">
-          <span class="emo">${p.emoji || '🌿'}</span>
+          <span class="emo">${escapeHtml(p.emoji || '🌿')}</span>
           <div class="info">
             <div class="nom">${escapeHtml(p.nom)}</div>
             <div class="meta">${fmtEur(p.prix_unitaire)} / ${escapeHtml(p.unite)}</div>
@@ -514,7 +514,7 @@ async function renderCatalogue() {
     const visible = app.visibility[p.id] !== false;
     html += `
       <div class="toggle-row">
-        <span class="emo">${p.emoji || '🌿'}</span>
+        <span class="emo">${escapeHtml(p.emoji || '🌿')}</span>
         <div class="info">
           <div class="nom">${escapeHtml(p.nom)}</div>
           <div class="meta">${fmtEur(p.prix_unitaire)} / ${escapeHtml(p.unite)}</div>
@@ -580,7 +580,7 @@ async function renderSessions() {
           <span class="lieu">${escapeHtml(s.lieu)}</span>
           <span class="total">${fmtEur(total)}</span>
         </div>
-        <div class="meta">${s.date_marche} · ${sVentes.length} vente${sVentes.length>1?'s':''} · ${escapeHtml(s.statut)}</div>
+        <div class="meta">${escapeHtml(s.date_marche)} · ${sVentes.length} vente${sVentes.length>1?'s':''} · ${escapeHtml(s.statut)}</div>
         ${s.statut === 'ouverte' ? `
           <button class="btn" style="margin-top:10px;" data-action="reprendre-session" data-id="${s.local_id}">Reprendre</button>
           <button class="btn btn-warn" style="margin-top:6px;" data-action="fin-marche-session" data-id="${s.local_id}">Fin de marché</button>
@@ -626,7 +626,7 @@ async function finMarcheSession(localId) {
   let html = `
     <div class="card">
       <h2>🎉 ${escapeHtml(s.lieu)}</h2>
-      <p>${s.date_marche} · ${ventes.length} ventes · <strong style="color:var(--accent-200);">${fmtEur(totalSession)}</strong></p>
+      <p>${escapeHtml(s.date_marche)} · ${ventes.length} ventes · <strong style="color:var(--accent-200);">${fmtEur(totalSession)}</strong></p>
     </div>
 
     <div class="card">

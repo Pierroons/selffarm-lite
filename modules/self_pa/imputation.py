@@ -125,6 +125,15 @@ def controler(facture: FactureRecue) -> list[Anomalie]:
             Anomalie(code="ht_absent", message="Montant HT absent ou illisible.")
         )
 
+    if ttc is not None and ttc < 0:
+        anomalies.append(
+            Anomalie(
+                code="avoir_non_gere",
+                message="Total négatif : ce document est un avoir, que l'application ne sait pas "
+                        "encore passer en écriture. Il est à traiter hors de l'application.",
+            )
+        )
+
     # --- BR-CO-15 : TTC = HT + TVA, au centime près ---
     if ht is not None and ttc is not None:
         tva_effective = tva if tva is not None else Decimal(0)

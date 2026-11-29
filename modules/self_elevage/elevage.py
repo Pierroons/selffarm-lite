@@ -616,8 +616,8 @@ def add_aliment(data: dict[str, Any]) -> dict[str, Any]:
         qte = float(str(d.get("quantite_kg") or "0").replace(",", "."))
     except (TypeError, ValueError) as exc:
         raise ValueError("Quantité invalide — indique un nombre de kilos.") from exc
-    if qte <= 0:
-        raise ValueError("La quantité doit être supérieure à zéro.")
+    if not 0 < qte <= 10_000_000:      # la comparaison écarte aussi NaN et l'infini
+        raise ValueError("La quantité doit être supérieure à zéro, et rester un nombre de kilos plausible.")
     d["quantite_kg"] = qte
 
     prix_raw = str(d.get("prix_total_eur") or "").strip()
@@ -626,8 +626,8 @@ def add_aliment(data: dict[str, Any]) -> dict[str, Any]:
             prix = float(prix_raw.replace(",", "."))
         except ValueError as exc:
             raise ValueError("Prix invalide — indique un montant en euros.") from exc
-        if prix < 0:
-            raise ValueError("Le prix ne peut pas être négatif.")
+        if not 0 <= prix <= 1_000_000_000:
+            raise ValueError("Le prix ne peut être ni négatif, ni infini.")
         d["prix_total_eur"] = prix
     else:
         d["prix_total_eur"] = None

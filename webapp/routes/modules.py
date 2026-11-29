@@ -12,6 +12,7 @@ Les modules core (compta, backup, parcelles, modules) ne sont pas désactivables
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -31,8 +32,11 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 async def set_view(mode: str, request: Request):
     if mode in cat.VALID_VIEW_MODES:
         state.set_view_mode(mode)
-    back = request.headers.get("referer") or "/"
-    return RedirectResponse(url=back, status_code=303)
+    # On ne repart que vers une page de l'app : le Referer est fourni par l'appelant.
+    origine = urlsplit(request.headers.get("referer") or "")
+    retour = origine.path if origine.netloc == request.url.netloc and origine.path.startswith("/") \
+        and not origine.path.startswith("//") else "/"
+    return RedirectResponse(url=retour, status_code=303)
 
 
 @router.get("/parametres/modules", response_class=HTMLResponse)

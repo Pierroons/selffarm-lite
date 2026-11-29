@@ -6,12 +6,14 @@ QUE vers les supports présents, et seulement s'il y a du nouveau (pas de connex
 inutile). cf Partie E du plan (log shipping du ledger).
 
 Le ledger est écrit EN CLAIR sur le disque externe (déjà filet de récupération en
-clair) et sur un second support du réseau local. Le chiffrement par lots, pour une
-copie hors site, est l'étape 5.
+clair). Vers le serveur distant, chaque lot part chiffré vers la clé publique de la
+sauvegarde, dans un fichier à lui : le serveur ne stocke que du chiffré.
 """
 from __future__ import annotations
 
 import logging
+import secrets
+from datetime import UTC, datetime
 from pathlib import Path
 
 log = logging.getLogger("self_backup.replicator")
@@ -47,16 +49,19 @@ def replicate_to_mount(mount_path: str, uuid: str) -> dict:
 
 
 def replicate_to_sftp(cfg: dict) -> dict:
-    """Append les événements non répliqués vers le serveur SFTP configuré, en clair."""
-    from self_backup.remote import _connect, _sftp_makedirs
+    """Envoie les événements non répliqués au serveur SFTP configuré, un fichier chiffré
+    par lot. Sans destinataire de chiffrement, rien ne part."""
+    from self_backup.remote import REMOTE_SUFFIX, _connect, _encrypt_gpg, _sftp_makedirs
     remote_dir = (cfg.get("remote_dir") or "").rstrip("/") + "/" + LEDGER_SUBDIR
 
     def _write(ndjson: str):
+        chiffre = _encrypt_gpg(ndjson.encode("utf-8"), cfg.get("gpg_recipient", ""))
+        nom = f"ledger-{datetime.now(UTC):%Y%m%dT%H%M%S}-{secrets.token_hex(4)}.ndjson{REMOTE_SUFFIX}"
         ssh, sftp = _connect(cfg)
         try:
             _sftp_makedirs(sftp, remote_dir)
-            with sftp.open(remote_dir + "/" + LEDGER_FILE, "a") as fh:
-                fh.write(ndjson.encode("utf-8"))
+            with sftp.open(remote_dir + "/" + nom, "wb") as fh:
+                fh.write(chiffre)
         finally:
             sftp.close()
             ssh.close()

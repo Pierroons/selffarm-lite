@@ -70,6 +70,8 @@ def _encrypt_gpg(data: bytes, recipient: str) -> bytes:
     """
     if not recipient:
         raise ValueError("Destinataire GPG manquant (clé publique de chiffrement).")
+    if recipient.startswith("-"):
+        raise ValueError("Destinataire GPG invalide : il ne peut pas commencer par un tiret.")
     proc = subprocess.run(
         ["gpg", "--batch", "--yes", "--trust-model", "always",
          "--encrypt", "--recipient", recipient, "--output", "-"],
@@ -83,9 +85,9 @@ def _encrypt_gpg(data: bytes, recipient: str) -> bytes:
 
 def gpg_recipient_ok(recipient: str) -> bool:
     """Vérifie qu'une clé publique correspond au destinataire (sinon chiffrement impossible)."""
-    if not recipient:
+    if not recipient or recipient.startswith("-"):     # sinon gpg le lirait comme une option
         return False
-    r = subprocess.run(["gpg", "--list-keys", recipient],
+    r = subprocess.run(["gpg", "--list-keys", "--", recipient],
                        capture_output=True, text=True, check=False)
     return r.returncode == 0
 
@@ -171,6 +173,7 @@ def _prune_remote(sftp, remote_dir: str, keep: int) -> int:
     except OSError:
         return 0
     removed = 0
+    keep = max(1, int(keep))      # à zéro, la tranche prenait tout, l'archive tout juste envoyée comprise
     for n in sorted(names, reverse=True)[keep:]:
         try:
             sftp.remove(f"{remote_dir.rstrip('/')}/{n}")

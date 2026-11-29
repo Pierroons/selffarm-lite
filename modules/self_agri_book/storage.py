@@ -15,10 +15,11 @@ import importlib
 import json as _json
 import logging
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 log = logging.getLogger("self_agri_book.storage")
@@ -443,6 +444,10 @@ def apply_module_migrations(module: str, migrations: list[tuple[int, str, str]])
 # de la fusionner.
 MIGRATIONS_DES_MODULES: dict[str, list[tuple[int, str, str]]] = {}
 
+# Les verticales que cette version de l'app sait importer. Le registre des migrations
+# d'une base RESTAURÉE vient de l'archive : un nom qui n'est pas ici n'est jamais importé.
+VERTICALES_CONNUES = frozenset({"self_culture", "self_elevage", "self_pa"})
+
 
 def register_module_migrations(module: str, migrations: list[tuple[int, str, str]]) -> None:
     MIGRATIONS_DES_MODULES[module] = migrations
@@ -454,6 +459,8 @@ def migrations_du_module(module: str) -> list[tuple[int, str, str]] | None:
     Le paquet d'une verticale porte le nom de son espace dans `_schema_migrations`
     et inscrit ses migrations quand on l'importe.
     """
+    if module not in VERTICALES_CONNUES:
+        return None
     if module not in MIGRATIONS_DES_MODULES:
         try:
             importlib.import_module(module)
@@ -586,6 +593,32 @@ def _last_hash_chain() -> str:
     return row["hash_data"] if row and row["hash_data"] else ""
 
 
+MONTANT_MAX = Decimal(1_000_000_000)
+
+# Un compte et un journal sont des codes ; une tabulation ou un saut de ligne dans l'un
+# d'eux écrivait une ligne entière de plus dans le fichier des écritures comptables.
+_CODE = re.compile(r"[0-9A-Za-z]{1,20}")
+_CONTROLE = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
+
+
+def code_valide(valeur, nom: str) -> str:
+    if not isinstance(valeur, str) or not _CODE.fullmatch(valeur):
+        raise ValueError(f"{nom} : 1 à 20 lettres ou chiffres attendus")
+    return valeur
+
+
+def montant_valide(valeur, nom: str = "montant") -> Decimal:
+    """Un montant fini, positif ou nul, au plus `MONTANT_MAX`. `NaN`, l'infini et un
+    signe négatif sont refusés : un avoir est un document à part, pas un montant négatif."""
+    try:
+        d = valeur if isinstance(valeur, Decimal) else Decimal(str(valeur))
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError(f"{nom} : nombre attendu") from None
+    if not d.is_finite() or d < 0 or d > MONTANT_MAX:
+        raise ValueError(f"{nom} : montant attendu entre 0 et {MONTANT_MAX}")
+    return d
+
+
 def save_ecriture(
     *,
     date_operation: date,
@@ -620,6 +653,15 @@ def save_ecriture(
         - created_bool = True → nouvelle écriture insérée
         - created_bool = False → écriture pré-existante retournée (dedup)
     """
+    code_valide(journal, "journal")
+    code_valide(compte_debit, "compte de débit")
+    code_valide(compte_credit, "compte de crédit")
+    if _CONTROLE.search(str(numero_piece)):
+        raise ValueError("numéro de pièce : caractère de contrôle refusé")
+    montant_valide(montant_ttc, "montant TTC")
+    for nom, valeur in (("montant HT", montant_ht), ("montant de TVA", montant_tva)):
+        if valeur is not None:
+            montant_valide(valeur, nom)
     init_db()
     # Dédup : si source_module+source_id déjà présent, retourne l'existant
     if not allow_duplicate and source_module and source_id:
@@ -1089,6 +1131,11 @@ def export_fec(siren: str = "000000000") -> tuple[str, str]:
     ]
     lines = ["\t".join(header)]
 
+    def _ligne(champs: list) -> str:
+        # Dernier lecteur : aucun champ ne peut ouvrir une colonne ni une ligne, y compris
+        # dans une écriture enregistrée avant que l'entrée ne soit contrôlée.
+        return "\t".join(_CONTROLE.sub(" ", str(c)) for c in champs)
+
     def _fmt_date(iso_str: str) -> str:
         # YYYY-MM-DD[THH:MM:SS] → YYYYMMDD
         return (iso_str or "")[:10].replace("-", "")
@@ -1110,7 +1157,7 @@ def export_fec(siren: str = "000000000") -> tuple[str, str]:
 
         # 1 écriture compta = 2 lignes FEC : la ligne débit + la ligne crédit
         # Ligne débit : compte au débit, montant en colonne Debit
-        lines.append("\t".join([
+        lines.append(_ligne([
             journal_code,
             journal_lib,
             f"E{r['id']:06d}",             # EcritureNum zero-padded
@@ -1121,7 +1168,7 @@ def export_fec(siren: str = "000000000") -> tuple[str, str]:
             "",                             # CompAuxLib
             r["numero_piece"] or "",
             date_op_fec,                    # PieceDate = date op
-            (r["libelle"] or "").replace("\t", " ").replace("\n", " "),
+            r["libelle"] or "",
             _fmt_montant(r["montant_ttc"]),
             "0,00",
             "",                             # EcritureLet (lettrage manuel)
@@ -1131,7 +1178,7 @@ def export_fec(siren: str = "000000000") -> tuple[str, str]:
             "",                             # Idevise (vide = EUR par défaut)
         ]))
         # Ligne crédit
-        lines.append("\t".join([
+        lines.append(_ligne([
             journal_code,
             journal_lib,
             f"E{r['id']:06d}",
@@ -1142,7 +1189,7 @@ def export_fec(siren: str = "000000000") -> tuple[str, str]:
             "",
             r["numero_piece"] or "",
             date_op_fec,
-            (r["libelle"] or "").replace("\t", " ").replace("\n", " "),
+            r["libelle"] or "",
             "0,00",
             _fmt_montant(r["montant_ttc"]),
             "",
@@ -1158,6 +1205,8 @@ def export_fec(siren: str = "000000000") -> tuple[str, str]:
     # Si pas de date fin d'exercice fournie, on prend today
     from datetime import date as _dt
     end_date = _dt.today().strftime("%Y%m%d")
+    if not re.fullmatch(r"[0-9]{9}", siren or ""):      # il part dans un en-tête de réponse
+        siren = "000000000"
     filename = f"{siren}FEC{end_date}.txt"
 
     log.info("Export FEC : %d lignes (%d écritures) → %s", len(lines) - 1, len(rows), filename)

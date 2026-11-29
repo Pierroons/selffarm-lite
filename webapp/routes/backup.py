@@ -193,7 +193,7 @@ async def backup_distant_config(
         "key_path": key_path.strip(),
         "remote_dir": remote_dir.strip(),
         "gpg_recipient": gpg_recipient.strip(),
-        "retention": int(retention),
+        "retention": min(max(int(retention), 1), 3650),
         "enabled": enabled == "on" and activable,
     })
     if enabled == "on" and not activable:

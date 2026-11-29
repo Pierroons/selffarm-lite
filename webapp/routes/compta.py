@@ -942,7 +942,10 @@ def _to_decimal(value: str | None, default: str = "0") -> Decimal:
     if not raw:
         raw = default
     try:
-        return Decimal(raw).quantize(Decimal("0.01"))
+        montant = Decimal(raw)
+        if not montant.is_finite():
+            raise ValueError("ni fini ni nombre")
+        return montant.quantize(Decimal("0.01"))
     except Exception as exc:
         raise ValueError(f"montant invalide : {value!r}") from exc
 
@@ -1007,6 +1010,8 @@ async def compta_saisie_post(request: Request, type_saisie: str):
 
     if montant_ht <= 0:
         return _err("Le montant HT doit être supérieur à zéro.")
+    if not 0 <= taux_tva <= 100:
+        return _err("Taux de TVA hors bornes — il va de 0 à 100 %.")
 
     montant_tva = (montant_ht * taux_tva / Decimal(100)).quantize(Decimal("0.01"))
     montant_ttc = (montant_ht + montant_tva).quantize(Decimal("0.01"))

@@ -17,6 +17,7 @@ import io
 import json
 import logging
 import os
+import shlex
 import shutil
 import sqlite3
 import zipfile
@@ -27,6 +28,69 @@ log = logging.getLogger("self_backup")
 
 MANIFEST_VERSION = 1
 
+# Bornes d'une archive à restaurer, lues dans son index AVANT toute décompression :
+# 510 Kio envoyés suffisaient à faire lire 512 Mio en mémoire.
+ARCHIVE_ENTREES_MAX = 20_000
+ARCHIVE_DECOMPRESSEE_MAX = 512 * 1024 * 1024
+
+
+def _lire_membre(zf: zipfile.ZipFile, nom: str, reste: int) -> bytes:
+    """Décompresse un membre sans dépasser `reste` octets : la taille que l'index déclare
+    est une affirmation de l'archive, et un membre peut en produire bien davantage."""
+    with zf.open(nom) as f:
+        contenu = f.read(reste + 1)
+    if len(contenu) > reste:
+        raise ValueError("Archive invalide : contenu décompressé trop volumineux")
+    return contenu
+
+
+def _refuser_montants_non_numeriques(base: Path) -> None:
+    """La restauration fusionne en SQL, sans passer par l'enregistrement d'une écriture :
+    c'est ici que se refuse un montant qui n'est pas un nombre fini. Il ferait tomber pour
+    de bon le tableau de bord, l'écriture restaurée pouvant être verrouillée."""
+    from decimal import Decimal, InvalidOperation
+    k = sqlite3.connect(Path(base).resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        try:
+            lignes = k.execute("SELECT montant_ttc, montant_ht, montant_tva FROM ecritures_comptables")
+        except sqlite3.Error:
+            return                      # pas une base de l'application : la suite le dira
+        for ligne in lignes:
+            for valeur in ligne:
+                if valeur is None:
+                    continue
+                try:
+                    fini = Decimal(str(valeur)).is_finite()
+                except InvalidOperation:
+                    fini = False
+                if not fini:
+                    raise ValueError("Archive refusée : une écriture porte un montant qui n'est pas un nombre")
+    finally:
+        k.close()
+
+
+def _entier(valeur, nom: str) -> int:
+    """Un entier du manifest ; un booléen, un flottant ou une chaîne n'en sont pas."""
+    if isinstance(valeur, bool) or not isinstance(valeur, int):
+        raise ValueError(f"Archive invalide : {nom} n'est pas un entier")  # noqa: TRY004 — la route rend 400 sur ValueError
+    return valeur
+
+
+def _lire_manifest(brut: bytes) -> dict:
+    """Le manifest d'une archive, ramené à la forme que la suite suppose."""
+    try:
+        manifest = json.loads(brut.decode("utf-8"))
+    except (ValueError, RecursionError) as e:
+        raise ValueError(f"Archive invalide : manifest.json illisible ({type(e).__name__})") from None
+    if not isinstance(manifest, dict):
+        raise ValueError("Archive invalide : manifest.json n'est pas un objet")  # noqa: TRY004 — la route rend 400 sur ValueError
+    manifest["manifest_version"] = _entier(manifest.get("manifest_version", 0), "manifest_version")
+    if manifest.get("schema_version") is not None:
+        manifest["schema_version"] = _entier(manifest["schema_version"], "schema_version")
+    if not isinstance(manifest.get("stats"), dict):
+        manifest["stats"] = {}
+    return manifest
+
 
 def _db_path() -> Path:
     """Chemin courant de la DB compta (même résolution que self_agri_book.storage) :
@@ -36,6 +100,11 @@ def _db_path() -> Path:
         return Path(explicit)
     data_dir = os.environ.get("SELFFARM_DATA_DIR", str(Path.home() / ".selffarm"))
     return Path(data_dir) / "compta.db"
+
+
+def factures_dir() -> Path:
+    """Le dossier des PDF de factures, pour qui les écrit comme pour qui les sauvegarde."""
+    return _factures_dir()
 
 
 def _factures_dir() -> Path:
@@ -229,14 +298,22 @@ def restore_from_bytes(zip_bytes: bytes, confirm_rollback: bool = False) -> dict
 
     buf = io.BytesIO(zip_bytes)
     with zipfile.ZipFile(buf, "r") as zf:
-        names = zf.namelist()
+        infos = zf.infolist()
+        if len(infos) > ARCHIVE_ENTREES_MAX:
+            raise ValueError(f"Archive invalide : plus de {ARCHIVE_ENTREES_MAX} entrées")
+        if sum(i.file_size for i in infos) > ARCHIVE_DECOMPRESSEE_MAX:
+            raise ValueError("Archive invalide : contenu décompressé trop volumineux")
+        names = [i.filename for i in infos]
         if "compta.db" not in names:
             raise ValueError("Archive invalide : compta.db absent")
         if "manifest.json" not in names:
             raise ValueError("Archive invalide : manifest.json absent")
 
-        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
-        if manifest.get("manifest_version", 0) > MANIFEST_VERSION:
+        reste = ARCHIVE_DECOMPRESSEE_MAX
+        brut = _lire_membre(zf, "manifest.json", reste)
+        reste -= len(brut)
+        manifest = _lire_manifest(brut)
+        if manifest["manifest_version"] > MANIFEST_VERSION:
             raise ValueError(
                 f"Manifest version {manifest['manifest_version']} non supportée "
                 f"(max supporté : {MANIFEST_VERSION})"
@@ -255,10 +332,16 @@ def restore_from_bytes(zip_bytes: bytes, confirm_rollback: bool = False) -> dict
                 f"restauration."
             )
 
-        db_bytes = zf.read("compta.db")
+        db_bytes = _lire_membre(zf, "compta.db", reste)
+        reste -= len(db_bytes)
         # PDF de factures archivés (optionnels, présents si backup B1+)
         facture_members = [n for n in names if n.startswith("factures/") and n.lower().endswith(".pdf")]
-        factures_data = {n: zf.read(n) for n in facture_members}
+        factures_data = {}
+        for n in facture_members:
+            factures_data[n] = _lire_membre(zf, n, reste)
+            reste -= len(factures_data[n])
+        # Un fichier nommé .pdf qui n'en est pas un n'entre pas dans l'archive des factures.
+        factures_data = {n: c for n, c in factures_data.items() if c.startswith(b"%PDF-")}
 
     sha256_actual = hashlib.sha256(db_bytes).hexdigest()
     sha256_expected = manifest.get("db_sha256")
@@ -274,6 +357,7 @@ def restore_from_bytes(zip_bytes: bytes, confirm_rollback: bool = False) -> dict
         tf.write(db_bytes)
         tmp_path = Path(tf.name)
     try:
+        _refuser_montants_non_numeriques(tmp_path)
         result = restore_differential(tmp_path, target, confirm_rollback=confirm_rollback)
     finally:
         try:
@@ -460,18 +544,41 @@ def save_ext_config(cfg: dict) -> None:
     _ext_config_path().write_text(json.dumps(cfg, indent=2, ensure_ascii=False))
 
 
+def support_autorise(mount_path: str) -> bool:
+    """Un support de sauvegarde est un disque que l'app a elle-même détecté. Le chemin
+    vient d'un formulaire : sans cela, n'importe quel dossier inscriptible recevait la
+    base et la clé du coffre, et l'app y lisait une base à restaurer."""
+    return isinstance(mount_path, str) and mount_path in {m["path"] for m in list_external_mounts()}
+
+
+def _support_ou_refus(mount_path: str) -> None:
+    if not support_autorise(mount_path):
+        raise ValueError(f"Support refusé : {mount_path!r} n'est pas un disque détecté.")
+
+
+def _ecrire_prive(chemin: Path, contenu: bytes) -> None:
+    """Écrit un fichier lisible de son seul propriétaire, sans suivre un lien posé là."""
+    fd = os.open(chemin, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)      # le mode d'`open` ne vaut que pour un fichier créé
+    with os.fdopen(fd, "wb") as f:
+        f.write(contenu)
+
+
 def backup_to_external(mount_path: str, version: str = "0.1.0-dev", keep: int = 30) -> dict:
     """Écrit un snapshot sur un disque externe monté (dans <mount>/SelfFarm-Backups/),
     applique la rétention, et mémorise la destination + la date du dernier backup externe."""
+    _support_ou_refus(mount_path)
     mount = Path(mount_path)
     if not mount.is_dir():
         raise ValueError(f"Disque externe introuvable / démonté : {mount_path}")
     dest_dir = mount / EXTERNAL_SUBDIR
+    if dest_dir.is_symlink():
+        raise ValueError(f"Dossier de sauvegarde refusé : {dest_dir} est un lien.")
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     zip_bytes, filename = make_backup(version=version)
     dest = dest_dir / filename
-    dest.write_bytes(zip_bytes)
+    _ecrire_prive(dest, zip_bytes)
 
     # Rétention sur le disque externe
     snaps = sorted(dest_dir.glob("selffarm-backup-*.zip"),
@@ -487,16 +594,18 @@ def backup_to_external(mount_path: str, version: str = "0.1.0-dev", keep: int = 
     cfg.update({
         "last_external_backup_utc": datetime.now(UTC).isoformat(),
         "last_external_path": str(dest),
-        "disk_label": info.get("label"),
-        "disk_uuid": info.get("uuid"),
     })
+    if info.get("uuid"):
+        # Un support sans identifiant de disque ne remplace pas celui du disque mémorisé,
+        # que le rappel d'oubli et la réplication suivent.
+        cfg.update({"disk_label": info.get("label"), "disk_uuid": info["uuid"]})
     save_ext_config(cfg)
     # Dépose la clé de coffre à côté (en clair) → permet de re-déchiffrer mobile/NAS
     # après une restauration depuis ce DD sur un PC neuf (filet de récup, cf Partie D).
     try:
         from self_backup.vault import has_vault_key, vault_key_b64
         if has_vault_key():
-            (dest_dir / "vault.key").write_text(vault_key_b64())
+            _ecrire_prive(dest_dir / "vault.key", vault_key_b64().encode("ascii"))
     except Exception as e:  # noqa: BLE001
         log.warning("Dépôt vault.key sur le DD échoué (non bloquant) : %s", e)
     log.info("Backup externe écrit : %s (%d octets)", dest, len(zip_bytes))
@@ -540,6 +649,7 @@ def restore_from_support(mount_path: str, name: str, confirm_rollback: bool = Fa
     """Restaure un backup nommé depuis un support. Si la base était vierge (PC neuf),
     récupère aussi la clé de coffre déposée à côté (vault.key) → re-synchroniser
     mobile/NAS après un crash PC."""
+    _support_ou_refus(mount_path)
     d = Path(mount_path) / EXTERNAL_SUBDIR
     # Garde-fou anti-traversée : nom de fichier simple uniquement.
     if Path(name).name != name:
@@ -615,8 +725,18 @@ def set_cron_schedule(hour: int, dow: str = "*", minute: int = 0) -> str:
     base_dir = Path(__file__).resolve().parents[2]  # racine du projet
     data_dir = os.environ.get("SELFFARM_DATA_DIR", str(Path.home() / ".selffarm"))
     log_path = str(Path(data_dir) / "autobackup.log")
-    cmd = (f"cd {base_dir} && SELFFARM_DATA_DIR={data_dir} PYTHONPATH=modules:. "
-           f"{python} -m self_backup.autobackup >> {log_path} 2>&1")
+    base = os.environ.get("SELFFARM_COMPTA_DB", "")
+    if any(c in chemin for chemin in (str(base_dir), data_dir, python, base) for c in "%\n\r"):
+        # cron coupe la commande au premier `%`, que les guillemets du shell ne protègent pas
+        raise ValueError("planification impossible : un chemin de l'installation porte un « % » ou un saut de ligne")
+    # La tâche planifiée lit la même base que l'application.
+    variables = f"SELFFARM_DATA_DIR={shlex.quote(data_dir)} "
+    if base:
+        variables += f"SELFFARM_COMPTA_DB={shlex.quote(base)} "
+    # Chaque chemin entre guillemets : un dossier d'installation qui porte une espace
+    # donnait une ligne que le shell ne savait pas jouer, sous une route qui annonçait le succès.
+    cmd = (f"cd {shlex.quote(str(base_dir))} && {variables}PYTHONPATH=modules:. "
+           f"{shlex.quote(python)} -m self_backup.autobackup >> {shlex.quote(log_path)} 2>&1")
     cron_line = f"{int(minute)} {int(hour)} * * {dow}  {cmd}  {CRON_MARKER}"
     lines = [l for l in _crontab_read() if CRON_MARKER not in l]
     lines.append(cron_line)

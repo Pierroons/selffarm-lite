@@ -198,3 +198,16 @@ def test_lignes_coherentes_navertissent_pas():
     )
 
     assert controler(f) == []
+
+
+def test_un_total_negatif_est_dit_avoir_des_le_controle():
+    """Un avoir reçu n'est pas passé en écriture : mieux vaut le dire à l'analyse qu'échouer
+    à l'enregistrement, en laissant la facture « à traiter » sans explication."""
+    codes = {a.code for a in controler(facture(ht="-100.00", tva="-20.00", ttc="-120.00"))}
+    assert "avoir_non_gere" in codes
+
+
+def test_un_total_nul_ou_positif_n_est_pas_un_avoir():
+    for ttc in ("0.00", "0.01"):
+        codes = {a.code for a in controler(facture(ht=ttc, tva="0.00", ttc=ttc))}
+        assert "avoir_non_gere" not in codes

@@ -46,6 +46,7 @@ from self_pos.services import cloture_session
 from self_pos.storage import (
     create_session,
     delete_produit,
+    delete_session,
     get_session,
     get_session_ouverte,
     list_produits,
@@ -59,6 +60,9 @@ from self_pos.storage import (
 from webapp import __version__
 
 log = logging.getLogger(__name__)
+
+# Un export de marché tient en quelques dizaines de kilo-octets.
+IMPORT_MARCHE_MAX = 8 * 1024 * 1024
 
 router = APIRouter(tags=["pos"])
 
@@ -144,10 +148,19 @@ async def pos_produits(request: Request):
     )
 
 
+def _emoji(saisi: str) -> str | None:
+    """Le pictogramme d'un produit : quelques caractères, sans rien qu'une page puisse lire
+    comme du balisage. La caisse et le téléphone l'insèrent dans leur HTML."""
+    propre = saisi.strip()
+    if not propre or len(propre) > 16 or any(c in "<>&\"'`" or ord(c) < 32 for c in propre):
+        return None
+    return propre
+
+
 @router.post("/pos/produits/new")
 async def pos_produit_new(
     nom: str = Form(...),
-    prix_unitaire: float = Form(...),
+    prix_unitaire: float = Form(..., ge=0, le=1_000_000, allow_inf_nan=False),
     unite: str = Form("pièce"),
     categorie: str = Form(""),
     emoji: str = Form(""),
@@ -158,7 +171,7 @@ async def pos_produit_new(
             "prix_unitaire": float(prix_unitaire),
             "unite": unite.strip() or "pièce",
             "categorie": categorie.strip() or None,
-            "emoji": emoji.strip() or None,
+            "emoji": _emoji(emoji),
             "actif": 1,
         })
     except ValueError as e:
@@ -241,7 +254,7 @@ async def pos_session_vente(
     request: Request,
     session_id: int,
     lignes_json: str = Form(...),
-    total_ttc: float = Form(...),
+    total_ttc: float = Form(..., ge=0, le=1_000_000, allow_inf_nan=False),
     mode_paiement: str = Form(...),
     details_paiement_json: str = Form(""),
     client_libelle: str = Form(""),
@@ -289,6 +302,8 @@ async def api_pos_sync(session_id: int, request: Request):
         body = await request.json()
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="Body JSON invalide")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Objet JSON attendu")
     ventes_payload = body.get("ventes", [])
     if not isinstance(ventes_payload, list):
         raise HTTPException(status_code=400, detail="Champ 'ventes' attendu en liste")
@@ -296,11 +311,14 @@ async def api_pos_sync(session_id: int, request: Request):
     results: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     for v in ventes_payload:
+        if not isinstance(v, dict):
+            errors.append({"offline_uuid": None, "error": "vente illisible : objet attendu"})
+            continue
         try:
             saved = save_vente(
                 session_id=session_id,
                 lignes=v.get("lignes", []),
-                total_ttc=float(v.get("total_ttc", 0)),
+                total_ttc=v.get("total_ttc", 0),
                 mode_paiement=v.get("mode_paiement", "especes"),
                 details_paiement=v.get("details_paiement"),
                 client_libelle=v.get("client_libelle"),
@@ -388,17 +406,30 @@ async def pos_import_marche(request: Request):
     upload = form.get("file")
     if not upload or not hasattr(upload, "read"):
         raise HTTPException(status_code=400, detail="Fichier manquant")
+    raw = await upload.read(IMPORT_MARCHE_MAX + 1)
+    if len(raw) > IMPORT_MARCHE_MAX:
+        raise HTTPException(status_code=413, detail="Fichier trop gros pour un export de marché")
     try:
-        raw = await upload.read()
         data = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        raise HTTPException(status_code=400, detail=f"JSON invalide : {e}")
+    except (ValueError, RecursionError) as e:
+        raise HTTPException(status_code=400, detail=f"JSON invalide : {type(e).__name__}")
 
-    if data.get("format") != "selffarm-pos-marche":
+    # Toute la forme se contrôle AVANT la création de la session : un fichier refusé à
+    # mi-chemin laissait une session ouverte, qui captait ensuite les nouvelles ventes.
+    if not isinstance(data, dict) or data.get("format") != "selffarm-pos-marche":
         raise HTTPException(status_code=400, detail="Format de fichier invalide (selffarm-pos-marche attendu)")
-
     session_data = data.get("session", {})
+    if not isinstance(session_data, dict):
+        raise HTTPException(status_code=400, detail="Champ 'session' attendu en objet")
+    for champ in ("chargement", "ventes", "residus"):
+        lignes = data.get(champ, [])
+        if not isinstance(lignes, list) or not all(isinstance(x, dict) for x in lignes):
+            raise HTTPException(status_code=400, detail=f"Champ '{champ}' attendu en liste d'objets")
     date_marche = session_data.get("date_marche") or datetime.now().date().isoformat()
+    try:
+        date.fromisoformat(str(date_marche))
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Date de marché invalide : {date_marche!r}") from None
     lieu = session_data.get("lieu") or "Marché mobile"
     notes_extra = session_data.get("notes") or ""
 
@@ -412,6 +443,30 @@ async def pos_import_marche(request: Request):
                "chargement_lignes": 0, "residus_lignes": 0,
                "ecriture_compta_id": None, "total_ttc": 0.0}
 
+    try:
+        _importer_contenu(session_id, data, summary)
+    except Exception as e:
+        delete_session(session_id)
+        log.warning("Import de marché refusé, session #%s retirée : %s", session_id, e)
+        raise HTTPException(status_code=400, detail="Fichier de marché illisible : une valeur n'a pas la forme attendue") from None
+
+    # Clôture session + génération écriture compta
+    try:
+        cloture_result = cloture_session(session_id)
+        summary["ecriture_compta_id"] = cloture_result.get("ecriture_id")
+        summary["total_ttc"] = cloture_result.get("total_ttc", summary["total_ttc"])
+    except Exception:
+        log.exception("Clôture après import-marche échouée")
+
+    log.info("Import marché session #%s : %d ventes, %d chargement, %d résidus, écriture #%s",
+             session_id, summary["ventes_creees"], summary["chargement_lignes"],
+             summary["residus_lignes"], summary["ecriture_compta_id"])
+
+    # Affiche page récap
+    return RedirectResponse(url=f"/pos/sessions/{session_id}/recap?imported=1", status_code=303)
+
+
+def _importer_contenu(session_id: int, data: dict, summary: dict) -> None:
     # Chargement
     chargement = data.get("chargement", [])
     if chargement and isinstance(chargement, list):
@@ -425,7 +480,7 @@ async def pos_import_marche(request: Request):
                 saved = save_vente(
                     session_id=session_id,
                     lignes=v.get("lignes", []),
-                    total_ttc=float(v.get("total_ttc", 0)),
+                    total_ttc=v.get("total_ttc", 0),
                     mode_paiement=v.get("mode_paiement", "especes"),
                     details_paiement=v.get("details_paiement"),
                     client_libelle=v.get("client_libelle"),
@@ -443,20 +498,6 @@ async def pos_import_marche(request: Request):
     if residus and isinstance(residus, list):
         summary["residus_lignes"] = replace_residus(session_id, residus)
 
-    # Clôture session + génération écriture compta
-    try:
-        cloture_result = cloture_session(session_id)
-        summary["ecriture_compta_id"] = cloture_result.get("ecriture_id")
-        summary["total_ttc"] = cloture_result.get("total_ttc", summary["total_ttc"])
-    except Exception:
-        log.exception("Clôture après import-marche échouée")
-
-    log.info("Import marché session #%s : %d ventes, %d chargement, %d résidus, écriture #%s",
-             session_id, summary["ventes_creees"], summary["chargement_lignes"],
-             summary["residus_lignes"], summary["ecriture_compta_id"])
-
-    # Affiche page récap
-    return RedirectResponse(url=f"/pos/sessions/{session_id}/recap?imported=1", status_code=303)
 
 
 # ============================================================
@@ -729,6 +770,8 @@ async def api_pos_pair(request: Request):
     try:
         body = await request.json()
     except Exception:
+        body = {}
+    if not isinstance(body, dict):
         body = {}
     if not consume_pair_token(body.get("token", "")):
         raise HTTPException(status_code=403, detail="Jeton d'appairage invalide ou expiré")
