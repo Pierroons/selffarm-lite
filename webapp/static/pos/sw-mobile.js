@@ -5,7 +5,7 @@
  * Toutes les données métier sont en IndexedDB côté client, ne nécessitent aucun serveur.
  */
 
-const CACHE_NAME = 'selfpos-mobile-v0.4.9';
+const CACHE_NAME = 'selfpos-mobile-v0.5.0';
 const SHELL_URLS = [
   '/pos/mobile',
   '/static/pos/mobile.js',

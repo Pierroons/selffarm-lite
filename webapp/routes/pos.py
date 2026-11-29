@@ -16,6 +16,7 @@ Endpoints :
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 from datetime import UTC, date, datetime
@@ -394,30 +395,9 @@ async def pos_import_marche_page(request: Request):
     )
 
 
-@router.post("/pos/import-marche")
-async def pos_import_marche(request: Request):
-    """Importe un fichier marché JSON depuis la PWA mobile.
-
-    Crée :
-    - 1 session pos_session (cloturee)
-    - N pos_chargement
-    - N pos_vente (avec dédup offline_uuid)
-    - N pos_residu_marche
-    - 1 écriture compta agrégée (411/701) via cloture_session
-    """
+def _importer_marche(data) -> int:
+    """Importe un marché exporté par le téléphone ; rend l'identifiant de sa session."""
     from datetime import datetime
-    form = await request.form()
-    upload = form.get("file")
-    if not upload or not hasattr(upload, "read"):
-        raise HTTPException(status_code=400, detail="Fichier manquant")
-    raw = await upload.read(IMPORT_MARCHE_MAX + 1)
-    if len(raw) > IMPORT_MARCHE_MAX:
-        raise HTTPException(status_code=413, detail="Fichier trop gros pour un export de marché")
-    try:
-        data = json.loads(raw)
-    except (ValueError, RecursionError) as e:
-        raise HTTPException(status_code=400, detail=f"JSON invalide : {type(e).__name__}")
-
     # Toute la forme se contrôle AVANT la création de la session : un fichier refusé à
     # mi-chemin laissait une session ouverte, qui captait ensuite les nouvelles ventes.
     if not isinstance(data, dict) or data.get("format") != "selffarm-pos-marche":
@@ -466,6 +446,33 @@ async def pos_import_marche(request: Request):
              session_id, summary["ventes_creees"], summary["chargement_lignes"],
              summary["residus_lignes"], summary["ecriture_compta_id"])
 
+    return session_id
+
+
+@router.post("/pos/import-marche")
+async def pos_import_marche(request: Request):
+    """Importe un fichier marché JSON depuis la PWA mobile.
+
+    Crée :
+    - 1 session pos_session (cloturee)
+    - N pos_chargement
+    - N pos_vente (avec dédup offline_uuid)
+    - N pos_residu_marche
+    - 1 écriture compta agrégée (411/701) via cloture_session
+    """
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "read"):
+        raise HTTPException(status_code=400, detail="Fichier manquant")
+    raw = await upload.read(IMPORT_MARCHE_MAX + 1)
+    if len(raw) > IMPORT_MARCHE_MAX:
+        raise HTTPException(status_code=413, detail="Fichier trop gros pour un export de marché")
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError) as e:
+        raise HTTPException(status_code=400, detail=f"JSON invalide : {type(e).__name__}")
+
+    session_id = _importer_marche(data)
     # Affiche page récap
     return RedirectResponse(url=f"/pos/sessions/{session_id}/recap?imported=1", status_code=303)
 
@@ -770,76 +777,161 @@ async def api_pos_qr_code(url: str | None = None):
 
 
 # ── Coffre de sauvegarde mobile : appairage (Lot C, Partie D) ────────────────
+EN_TETE_APPAREIL = "x-selffarm-appareil"
+CORPS_APPAIRAGE_MAX = 4096
+DEPOT_MARCHE_MAX = IMPORT_MARCHE_MAX
+
+
+async def _corps_json(request: Request, plafond: int):
+    """Le corps JSON d'une requête du téléphone, de longueur annoncée et bornée : hors de
+    la machine, rien n'est lu sans plafond."""
+    annonce = request.headers.get("content-length", "")
+    if not annonce.isdigit():
+        raise HTTPException(status_code=411, detail="Longueur du corps requise")
+    if int(annonce) > plafond:
+        raise HTTPException(status_code=413, detail="Corps trop gros")
+    try:
+        donnees = json.loads(await request.body())
+    except (ValueError, RecursionError):
+        raise HTTPException(status_code=400, detail="JSON invalide") from None
+    if not isinstance(donnees, dict):
+        raise HTTPException(status_code=400, detail="Objet JSON attendu")
+    return donnees
+
+
+def _appareil_ou_refus(request: Request) -> str:
+    """L'appareil appairé ET confirmé qui présente son secret, sinon 401."""
+    from self_pos.devices import appareil_confirme
+    appareil = appareil_confirme(request.headers.get(EN_TETE_APPAREIL))
+    if appareil is None:
+        raise HTTPException(status_code=401, detail="Appareil non appairé, ou pas encore confirmé sur le PC")
+    return appareil
+
+
 @router_telephone.post("/api/pos/pair")
 async def api_pos_pair(request: Request):
-    """Appairage du coffre : le tel présente le jeton du QR, reçoit la clé de coffre."""
+    """Le téléphone présente le jeton du QR et le secret qu'il vient de tirer. Rien ne lui
+    est rendu d'autre que son identifiant : la clé attend la confirmation sur la machine."""
     _hors_demonstration()
-    from self_backup.vault import vault_key_b64, vault_key_id
-    from self_pos.devices import consume_pair_token, register_device
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    if not isinstance(body, dict):
-        body = {}
-    if not consume_pair_token(body.get("token", "")):
+    from self_pos.devices import consommer_jeton, inscrire_appareil
+    corps = await _corps_json(request, CORPS_APPAIRAGE_MAX)
+    masque = consommer_jeton(corps.get("jeton"))
+    if masque is None:
         raise HTTPException(status_code=403, detail="Jeton d'appairage invalide ou expiré")
-    device_id = register_device(label=body.get("label", ""))
-    return JSONResponse({
-        "device_id": device_id,
-        "vault_key": vault_key_b64(),
-        "vault_key_id": vault_key_id(),
-        "server_url": str(request.base_url).rstrip("/"),
-    }, headers={"Access-Control-Allow-Origin": "*"})
+    try:
+        appareil = inscrire_appareil(corps.get("secret"), corps.get("nom"), masque)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    return JSONResponse({"appareil": appareil, "en_attente": True})
+
+
+@router_telephone.get("/api/pos/pair/cle")
+async def api_pos_pair_cle(request: Request):
+    """La clé du coffre, masquée par le masque du QR, une fois l'appareil confirmé sur la machine."""
+    _hors_demonstration()
+    from self_backup.vault import get_or_create_vault_key, vault_key_id
+    from self_pos.devices import appareil_presente, cle_masquee
+    lu = appareil_presente(request.headers.get(EN_TETE_APPAREIL))
+    if lu is None:
+        raise HTTPException(status_code=401, detail="Appareil inconnu")
+    appareil, fiche = lu
+    if not fiche.get("confirme"):
+        return JSONResponse({"en_attente": True}, status_code=202)
+    cle = base64.urlsafe_b64decode(get_or_create_vault_key())
+    masquee = cle_masquee(appareil, cle)
+    if masquee is None:
+        raise HTTPException(status_code=410, detail="Clé déjà remise : ré-appaire ce téléphone pour la recevoir de nouveau")
+    return JSONResponse({"coffre_masque": masquee, "coffre_id": vault_key_id()})
+
+
+@router_telephone.post("/api/pos/pair/recue")
+async def api_pos_pair_recue(request: Request):
+    """Le téléphone dit avoir rangé la clé : la machine oublie le masque."""
+    _hors_demonstration()
+    from self_pos.devices import oublier_masque
+    oublier_masque(_appareil_ou_refus(request))
+    return JSONResponse({"ok": True})
 
 
 @router.get("/pos/coffre/appairer", response_class=HTMLResponse)
 async def pos_coffre_appairer(request: Request):
-    """Page PC : génère un jeton + QR pour appairer le coffre de sauvegarde d'un tel."""
+    """Page de la machine : les appareils, et le bouton qui frappe un jeton. Le GET n'en frappe pas."""
     _hors_demonstration()
-    from self_pos.devices import load_devices, new_pair_token
-    token = new_pair_token()
+    return _page_appairage(request)
+
+
+def _page_appairage(request: Request, qr_svg: str | None = None, adresse: str | None = None):
+    from self_pos.devices import PAIR_TTL_S, a_reappairer, load_devices
+    return templates.TemplateResponse(request, "pos/coffre_appairer.html", {
+        "version": __version__, "devices": load_devices(), "qr_svg": qr_svg, "adresse": adresse,
+        "a_reappairer": a_reappairer(), "duree_s": int(PAIR_TTL_S),
+        "reseau": selffarm_env.situation() == "reseau"})
+
+
+@router.post("/pos/coffre/appairer", response_class=HTMLResponse)
+async def pos_coffre_frapper(request: Request):
+    """Frappe LE jeton et dessine son QR dans la page : aucune adresse de QR, donc rien au journal."""
+    _hors_demonstration()
+    from io import BytesIO
+
+    import segno
+    from self_pos.devices import frapper_jeton
     ips = _detect_lan_ips()
-    ip = ips[0]["ip"] if ips else "127.0.0.1"
+    if not ips:
+        raise HTTPException(status_code=409, detail="Aucune adresse de réseau local : le téléphone ne pourrait pas joindre ce PC")
+    jeton, masque = frapper_jeton()
     port = request.url.port or 80
-    pair_url = f"http://{ip}:{port}/pos/mobile?pair={token}"
-    return templates.TemplateResponse(
-        request, "pos/coffre_appairer.html",
-        {"version": __version__,
-         "pair_url": pair_url, "devices": load_devices()},
-    )
+    # Le jeton et le masque sont dans le FRAGMENT : le navigateur ne l'envoie jamais.
+    adresse = f"http://{ips[0]['ip']}:{port}/pos/mobile"
+    tampon = BytesIO()
+    segno.make(f"{adresse}#a={jeton}.{masque}", error="m").save(
+        tampon, kind="svg", scale=6, dark="#0a0f0d", light="#ffffff", border=2, xmldecl=False)
+    return _page_appairage(request, tampon.getvalue().decode("utf-8"), adresse)
 
 
-# ── Coffre mobile : dépôt du backup chiffré (Lot D, Partie D) ────────────────
-_POS_BACKUP_CORS = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Expose-Headers": "X-Backup-Name, X-Backup-Sha",
-}
-
-
-@router_telephone.get("/api/pos/backup/manifest")
-async def api_pos_backup_manifest():
-    """Empreinte du backup courant — le tel compare pour savoir s'il doit re-télécharger,
-    et l'empreinte de la clé qui le chiffrera, pour savoir s'il saura le rendre."""
+@router.post("/pos/coffre/appareils/{appareil}/confirmer")
+async def pos_coffre_confirmer(appareil: str):
     _hors_demonstration()
+    from self_pos.devices import confirmer_appareil
+    if not confirmer_appareil(appareil):
+        raise HTTPException(status_code=404, detail="Appareil inconnu")
+    return RedirectResponse(url="/pos/coffre/appairer", status_code=303)
+
+
+@router.post("/pos/coffre/appareils/{appareil}/revoquer")
+async def pos_coffre_revoquer(appareil: str):
+    _hors_demonstration()
+    from self_pos.devices import revoquer_appareil
+    if not revoquer_appareil(appareil):
+        raise HTTPException(status_code=404, detail="Appareil inconnu")
+    return RedirectResponse(url="/pos/coffre/appairer", status_code=303)
+
+
+# ── Coffre du téléphone : dépôt de la sauvegarde chiffrée ─────────────────────
+@router_telephone.get("/api/pos/backup/manifest")
+async def api_pos_backup_manifest(request: Request):
+    """Empreinte de la sauvegarde courante, et de la clé qui la chiffrera."""
+    _hors_demonstration()
+    _appareil_ou_refus(request)
     from self_backup import _db_path, _file_sha256
     from self_backup.vault import vault_key_id
     db = _db_path()
     if not db.exists():
-        return JSONResponse({"available": False}, headers=_POS_BACKUP_CORS)
+        return JSONResponse({"available": False})
     return JSONResponse({
         "available": True,
         "sha256": _file_sha256(db),
         "vault_key_id": vault_key_id(),
         "db_size": db.stat().st_size,
         "generated_at": datetime.now(UTC).isoformat(),
-    }, headers=_POS_BACKUP_CORS)
+    })
 
 
 @router_telephone.get("/api/pos/backup/download")
-async def api_pos_backup_download():
-    """Sert le backup courant CHIFFRÉ (clé de coffre) à déposer sur le tel."""
+async def api_pos_backup_download(request: Request):
+    """Sert la sauvegarde courante CHIFFRÉE (clé du coffre) à déposer sur le téléphone."""
     _hors_demonstration()
+    _appareil_ou_refus(request)
     from self_backup import _db_path, _file_sha256, make_backup
     from self_backup.vault import encrypt
     db = _db_path()
@@ -850,9 +942,19 @@ async def api_pos_backup_download():
     blob = encrypt(zip_bytes)
     name = fn + ".vault"
     return Response(content=blob, media_type="application/octet-stream", headers={
-        **_POS_BACKUP_CORS, "X-Backup-Name": name, "X-Backup-Sha": sha,
+        "X-Backup-Name": name, "X-Backup-Sha": sha,
         "Content-Disposition": f'attachment; filename="{name}"',
     })
+
+
+@router_telephone.post("/api/pos/marche")
+async def api_pos_depot_marche(request: Request):
+    """Le téléphone appairé dépose son marché de la journée : la page d'import, elle, est
+    réservée à la machine."""
+    _hors_demonstration()
+    _appareil_ou_refus(request)
+    donnees = await _corps_json(request, DEPOT_MARCHE_MAX)
+    return JSONResponse({"ok": True, "session_id": _importer_marche(donnees)})
 
 
 @router.post("/pos/sessions/{session_id}/chargement")

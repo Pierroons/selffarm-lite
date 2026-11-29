@@ -85,7 +85,7 @@ def test_la_synchronisation_ne_tombe_pas_sur_un_corps_d_une_autre_forme(client, 
 
 def test_l_appairage_ne_tombe_pas_sur_un_corps_qui_n_est_pas_un_objet(client):
     r = client.post("/api/pos/pair", content="[]", headers={"Content-Type": "application/json"})
-    assert r.status_code == 403
+    assert r.status_code == 400
 
 
 @pytest.mark.parametrize("valeur", ["inf", "nan", "-1", "1e400"])

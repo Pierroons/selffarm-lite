@@ -1,0 +1,254 @@
+"""L'appairage d'un téléphone : le jeton frappé par la machine seule, la clé du coffre qui
+ne voyage que masquée, l'appareil qui prouve qu'il est lui, et la confirmation sur la machine."""
+
+from __future__ import annotations
+
+import base64
+import json
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from self_agri_book import storage
+from self_agri_book.exploitation import mark_onboarding_done, save_exploitation
+from self_backup.vault import get_or_create_vault_key, vault_key_id
+from self_pos import devices
+
+from webapp.main import app
+from webapp.routes import pos as route_pos
+
+RACINE = Path(__file__).resolve().parents[2]
+SECRET = "s3cret-d-appareil-tire-par-le-telephone-0123"
+PC = "fd12:3456:789a::2"
+VOISIN = "fd12:3456:789a::7"
+
+
+@pytest.fixture
+def pc(monkeypatch, tmp_path):
+    monkeypatch.setenv("SELFFARM_COMPTA_DB", str(tmp_path / "compta.db"))
+    storage.init_db()
+    save_exploitation({"nom": "Ferme", "statut": "JA", "commune": "C", "saison_courante": 2026})
+    mark_onboarding_done()
+    monkeypatch.setattr(devices, "_JETON", None)
+    monkeypatch.setattr(route_pos, "_detect_lan_ips", lambda: [{"ip": PC, "stable": True}])
+    return tmp_path
+
+
+@pytest.fixture
+def telephone(monkeypatch, pc):
+    monkeypatch.setenv("SELFFARM_ENV", "prod")
+    monkeypatch.setenv("SELFFARM_SITUATION", "reseau")
+    return TestClient(app, base_url=f"http://[{PC}]:8003", client=(VOISIN, 40000), follow_redirects=False,
+                      headers={"Origin": f"http://[{PC}]:8003"})
+
+
+def _qui(appareil, secret=SECRET):
+    return {"X-SelfFarm-Appareil": f"{appareil}.{secret}"}
+
+
+def _presente(telephone, secret=SECRET):
+    jeton, masque = devices.frapper_jeton()
+    r = telephone.post("/api/pos/pair", json={"jeton": jeton, "secret": secret, "nom": "Téléphone d'essai"})
+    assert r.status_code == 200, r.text
+    return r.json()["appareil"], masque, r
+
+
+def _octets(texte):
+    return base64.urlsafe_b64decode(texte + "=" * (-len(texte) % 4))
+
+
+def test_le_parcours_entier_rend_au_telephone_la_cle_du_coffre(telephone, client):
+    appareil, masque, presentation = _presente(telephone)
+    cle = get_or_create_vault_key()                       # 44 caractères, telle que le téléphone la range
+    assert presentation.json() == {"appareil": appareil, "en_attente": True}
+    assert telephone.get("/api/pos/pair/cle", headers=_qui(appareil)).status_code == 202
+    assert client.post(f"/pos/coffre/appareils/{appareil}/confirmer", follow_redirects=False).status_code == 303
+    r = telephone.get("/api/pos/pair/cle", headers=_qui(appareil))
+    assert r.status_code == 200 and r.json()["coffre_id"] == vault_key_id()
+    demasquee = bytes(a ^ b for a, b in zip(_octets(r.json()["coffre_masque"]), _octets(masque), strict=True))
+    assert base64.urlsafe_b64encode(demasquee) == cle
+    assert telephone.get("/api/pos/backup/manifest", headers=_qui(appareil)).status_code == 200
+
+
+def test_la_cle_ne_traverse_jamais_le_reseau_en_clair(telephone, client):
+    appareil, _, presentation = _presente(telephone)
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+    cle = get_or_create_vault_key().decode()
+    brute = base64.urlsafe_b64decode(cle)
+    for reponse in (presentation, telephone.get("/api/pos/pair/cle", headers=_qui(appareil)),
+                    telephone.get("/api/pos/backup/manifest", headers=_qui(appareil))):
+        assert cle not in reponse.text and cle.rstrip("=") not in reponse.text
+        assert base64.b64encode(brute).decode().rstrip("=") not in reponse.text
+
+
+def test_rien_n_est_rendu_avant_la_confirmation_sur_la_machine(telephone):
+    appareil, _, _ = _presente(telephone)
+    assert telephone.get("/api/pos/pair/cle", headers=_qui(appareil)).json() == {"en_attente": True}
+    for chemin in ("/api/pos/backup/manifest", "/api/pos/backup/download"):
+        assert telephone.get(chemin, headers=_qui(appareil)).status_code == 401
+
+
+@pytest.mark.parametrize("en_tete", [None, "", "x", "inconnu.secret", "{appareil}.mauvais-secret",
+                                     "{appareil}.", "{appareil}", ".{secret}", "{appareil}.{secret}x"])
+def test_sans_le_secret_de_l_appareil_le_coffre_ne_repond_pas(telephone, client, en_tete):
+    appareil, _, _ = _presente(telephone)
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+    en_tetes = {} if en_tete is None else {"X-SelfFarm-Appareil": en_tete.format(appareil=appareil, secret=SECRET)}
+    for chemin in ("/api/pos/backup/manifest", "/api/pos/backup/download", "/api/pos/pair/cle"):
+        assert telephone.get(chemin, headers=en_tetes).status_code == 401, chemin
+    assert telephone.post("/api/pos/marche", json={}, headers=en_tetes).status_code == 401
+
+
+def test_la_cle_n_est_remise_qu_une_fois_rangee(telephone, client):
+    appareil, _, _ = _presente(telephone)
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+    assert telephone.post("/api/pos/pair/recue", headers=_qui(appareil)).status_code == 200
+    assert telephone.get("/api/pos/pair/cle", headers=_qui(appareil)).status_code == 410
+    assert "masque" not in devices.load_devices()[appareil]
+
+
+def test_un_appareil_revoque_n_est_plus_reconnu(telephone, client):
+    appareil, _, _ = _presente(telephone)
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+    assert client.post(f"/pos/coffre/appareils/{appareil}/revoquer", follow_redirects=False).status_code == 303
+    assert telephone.get("/api/pos/backup/manifest", headers=_qui(appareil)).status_code == 401
+
+
+# ── le jeton ──────────────────────────────────────────────────────────────────
+def test_un_jeton_ne_sert_qu_une_fois(telephone):
+    jeton, _ = devices.frapper_jeton()
+    corps = {"jeton": jeton, "secret": SECRET}
+    assert telephone.post("/api/pos/pair", json=corps).status_code == 200
+    assert telephone.post("/api/pos/pair", json=corps).status_code == 403
+
+
+def test_un_seul_jeton_vit_a_la_fois(telephone):
+    ancien, _ = devices.frapper_jeton()
+    neuf, _ = devices.frapper_jeton()
+    assert telephone.post("/api/pos/pair", json={"jeton": ancien, "secret": SECRET}).status_code == 403
+    assert telephone.post("/api/pos/pair", json={"jeton": neuf, "secret": SECRET}).status_code == 200
+
+
+def test_un_jeton_meurt_au_bout_de_son_delai(telephone, monkeypatch):
+    jeton, _ = devices.frapper_jeton()
+    maintenant = devices.time.time()
+    monkeypatch.setattr(devices.time, "time", lambda: maintenant + devices.PAIR_TTL_S + 1)
+    assert telephone.post("/api/pos/pair", json={"jeton": jeton, "secret": SECRET}).status_code == 403
+    monkeypatch.setattr(devices.time, "time", lambda: maintenant + devices.PAIR_TTL_S - 1)
+    jeton, _ = devices.frapper_jeton(ttl_s=devices.PAIR_TTL_S)
+    assert telephone.post("/api/pos/pair", json={"jeton": jeton, "secret": SECRET}).status_code == 200
+
+
+@pytest.mark.parametrize("jeton", ["", None, "faux", 5, ["x"]])
+def test_un_faux_jeton_ne_consomme_pas_le_vrai(telephone, jeton):
+    vrai, _ = devices.frapper_jeton()
+    assert telephone.post("/api/pos/pair", json={"jeton": jeton, "secret": SECRET}).status_code == 403
+    assert telephone.post("/api/pos/pair", json={"jeton": vrai, "secret": SECRET}).status_code == 200
+
+
+def test_la_page_ne_frappe_un_jeton_que_sur_un_geste(client, pc):
+    assert client.get("/pos/coffre/appairer").status_code == 200
+    assert devices._JETON is None                                       # un simple chargement ne frappe rien
+    r = client.post("/pos/coffre/appairer")
+    assert r.status_code == 200 and "<svg" in r.text
+    assert devices._JETON is not None and devices._JETON["jeton"] not in r.text      # ni dans la page, ni dans une adresse
+    assert "api/pos/qr-code" not in r.text
+
+
+def test_un_appareil_du_reseau_ne_frappe_ni_ne_confirme(telephone):
+    appareil, _, _ = _presente(telephone)
+    for methode, chemin in (("GET", "/pos/coffre/appairer"), ("POST", "/pos/coffre/appairer"),
+                            ("POST", f"/pos/coffre/appareils/{appareil}/confirmer"),
+                            ("POST", f"/pos/coffre/appareils/{appareil}/revoquer")):
+        assert telephone.request(methode, chemin).status_code == 404, chemin
+    assert devices.load_devices()[appareil]["confirme"] is False
+
+
+# ── le registre ───────────────────────────────────────────────────────────────
+def test_le_registre_ne_garde_que_l_empreinte_dans_un_fichier_prive(telephone, pc):
+    _presente(telephone)
+    fichier = pc / "pos_devices.json"
+    assert stat.S_IMODE(fichier.stat().st_mode) == 0o600
+    assert SECRET not in fichier.read_text()
+
+
+@pytest.mark.parametrize("secret", ["", "court", None, 5, "x" * 31, "x" * 201])
+def test_un_secret_trop_faible_n_inscrit_personne(telephone, secret):
+    jeton, _ = devices.frapper_jeton()
+    assert telephone.post("/api/pos/pair", json={"jeton": jeton, "secret": secret}).status_code == 400
+    assert devices.load_devices() == {}
+
+
+def test_le_registre_est_plafonne(telephone):
+    for _ in range(devices.APPAREILS_MAX):
+        _presente(telephone)
+    jeton, _ = devices.frapper_jeton()
+    assert telephone.post("/api/pos/pair", json={"jeton": jeton, "secret": SECRET}).status_code == 400
+    assert len(devices.load_devices()) == devices.APPAREILS_MAX
+
+
+def test_un_appareil_appaire_avant_les_secrets_doit_se_re_appairer(telephone, client):
+    devices.save_devices({"ancien": {"paired_at": "2026-10-03T10:00:00+00:00", "label": "Android", "last_seen": None}})
+    assert devices.a_reappairer() == 1
+    for en_tete in ("ancien.", "ancien.n-importe-quoi", "ancien"):
+        assert telephone.get("/api/pos/backup/manifest", headers={"X-SelfFarm-Appareil": en_tete}).status_code == 401
+    assert client.post("/pos/coffre/appareils/ancien/confirmer", follow_redirects=False).status_code == 404
+    assert "à ré-appairer" in client.get("/pos/coffre/appairer").text
+
+
+# ── les bornes et les en-têtes ────────────────────────────────────────────────
+def test_un_corps_trop_gros_ou_sans_forme_est_refuse_sans_etre_cru(telephone):
+    devices.frapper_jeton()
+    assert telephone.post("/api/pos/pair", content=b"{" + b" " * 5000 + b"}",
+                          headers={"Content-Type": "application/json"}).status_code == 413
+    for corps in (b"[]", b"1", b"pas du json", b"[" * 3000):
+        assert telephone.post("/api/pos/pair", content=corps).status_code == 400
+
+
+def test_aucune_route_du_telephone_n_ouvre_sa_reponse_a_un_autre_site(telephone, client):
+    appareil, _, presentation = _presente(telephone)
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+    reponses = [presentation, telephone.get("/api/pos/health"), telephone.get("/pos/mobile")]
+    reponses += [telephone.get(c, headers=_qui(appareil)) for c in
+                 ("/api/pos/pair/cle", "/api/pos/backup/manifest", "/api/pos/backup/download")]
+    for r in reponses:
+        assert not [e for e in r.headers if e.lower().startswith("access-control-")], r.url
+
+
+# ── le marché de la journée ───────────────────────────────────────────────────
+MARCHE = {"format": "selffarm-pos-marche", "session": {"date_marche": "2026-11-02", "lieu": "Marché"},
+          "ventes": [{"offline_uuid": "u-1", "lignes": [], "total_ttc": 12.5, "mode_paiement": "especes"}]}
+
+
+def test_un_telephone_appaire_depose_son_marche(telephone, client):
+    from self_pos import storage as pos
+    appareil, _, _ = _presente(telephone)
+    assert telephone.post("/api/pos/marche", json=MARCHE, headers=_qui(appareil)).status_code == 401      # pas encore confirmé
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+    r = telephone.post("/api/pos/marche", json=MARCHE, headers=_qui(appareil))
+    assert r.status_code == 200
+    ventes = pos.list_ventes(r.json()["session_id"])
+    assert [v["total_ttc"] for v in ventes] == [12.5]
+    assert telephone.post("/pos/import-marche", files={"file": ("m.json", json.dumps(MARCHE))}).status_code == 404
+
+
+# ── le téléphone démasque ce que la machine masque ────────────────────────────
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+def test_le_telephone_demasque_la_cle_que_la_machine_a_masquee():
+    """Les deux bouts sont écrits dans deux langages : la même clé doit en sortir."""
+    source = (RACINE / "webapp/static/pos/mobile.js").read_text(encoding="utf-8")
+    fonctions = "\n".join(source[source.index(f"function {n}("):source.index("\n}", source.index(f"function {n}(")) + 2]
+                          for n in ("b64uVersOctets", "octetsVersB64u"))
+    cle = bytes(range(7, 39))
+    masque = bytes(reversed(range(200, 232)))
+    # La ligne même du téléphone qui démasque, pas une copie écrite ici.
+    demasque = next(l.strip() for l in source.splitlines() if l.strip().startswith("const cle = octetsVersB64u("))
+    script = fonctions + f"""
+const masquee = b64uVersOctets({devices.masquer(cle, masque)!r}), masque = b64uVersOctets({devices._b64(masque)!r});
+{demasque}
+console.log(cle);"""
+    r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30, check=True)
+    assert r.stdout.strip() == base64.urlsafe_b64encode(cle).decode()

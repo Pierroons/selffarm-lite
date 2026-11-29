@@ -4,7 +4,6 @@ fichier illisible donne une erreur claire, jamais un 500, et ne touche à rien."
 
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import date
 from decimal import Decimal
@@ -14,9 +13,8 @@ from cryptography.fernet import Fernet
 from self_agri_book import storage
 from self_agri_book.exploitation import is_onboarding_done, mark_onboarding_done, save_exploitation
 from self_backup import make_backup
-from self_backup.vault import get_or_create_vault_key, vault_key_id
+from self_backup.vault import get_or_create_vault_key
 from self_elevage.elevage import save_bande
-from self_pos.devices import new_pair_token
 
 ROUTE = "/backup/restore"
 
@@ -122,16 +120,6 @@ def test_un_fichier_du_telephone_invalide_ne_touche_a_rien(
     assert r.status_code == 400
     assert get_or_create_vault_key() == avant
     assert _pieces() == set()
-
-
-def test_le_telephone_recoit_l_empreinte_de_la_cle(client, tmp_path, monkeypatch):
-    _pc(monkeypatch, tmp_path / "pc", "F-PC", profil=True)
-    attendue = hashlib.sha256(get_or_create_vault_key()).hexdigest()[:16]
-
-    appairage = client.post("/api/pos/pair", json={"token": new_pair_token()}).json()
-    manifeste = client.get("/api/pos/backup/manifest").json()
-
-    assert appairage["vault_key_id"] == manifeste["vault_key_id"] == vault_key_id() == attendue
 
 
 def test_la_demo_publique_refuse_la_restauration(client, ancien_pc, monkeypatch):

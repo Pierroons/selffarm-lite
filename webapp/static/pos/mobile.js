@@ -718,8 +718,12 @@ async function exportFichierMarche(localId) {
   // Checksum SHA-256
   const enc = new TextEncoder();
   const buf = enc.encode(JSON.stringify(exportData));
-  const hashBuf = await crypto.subtle.digest('SHA-256', buf);
-  exportData.checksum_sha256 = Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
+  // `crypto.subtle` n'existe qu'en HTTPS ou sur localhost : sur le réseau en http://, l'export
+  // s'arrêtait ici sans un mot, avant d'avoir clos la session. L'empreinte est un confort.
+  if (crypto.subtle) {
+    const hashBuf = await crypto.subtle.digest('SHA-256', buf);
+    exportData.checksum_sha256 = Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
 
   // Marquer session clôturée localement
   s.statut = 'cloturee';
@@ -738,7 +742,20 @@ async function exportFichierMarche(localId) {
   a.href = url; a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
-  toast('✓ Fichier marché exporté. Transfère-le sur ton PC SelfFarm.', 'info', 4000);
+  // Téléphone appairé et PC joignable : le marché lui est déposé directement. Le fichier
+  // téléchargé reste le filet, et le PC ne compte pas deux fois une même vente.
+  const coffre = await dbGet('settings', 'vault');
+  let depose = false;
+  if (coffre && coffre.value && coffre.value.secret) {
+    try {
+      const r = await fetch('/api/pos/marche', {
+        method: 'POST', headers: {'Content-Type': 'application/json', ...enTeteAppareil(coffre.value)},
+        body: JSON.stringify(exportData)});
+      depose = r.ok;
+    } catch (e) { /* PC injoignable : le fichier fera foi */ }
+  }
+  toast(depose ? '✓ Marché envoyé au PC. Le fichier téléchargé en est une copie.'
+               : '✓ Fichier marché exporté. Transfère-le sur ton PC SelfFarm.', 'info', 4500);
   setScreen('sessions');
 }
 
@@ -778,9 +795,16 @@ async function getOrCreateDeviceUUID() {
 async function syncBackup(manual) {
   const vault = await dbGet('settings', 'vault');
   if (!vault || !vault.value) { if (manual) toast('Coffre non appairé', 'warn'); return; }
-  const base = app.pcUrl || location.origin;
+  if (!vault.value.secret) {                 // appairé par une version sans secret d'appareil
+    if (manual) toast('Ce téléphone doit être ré-appairé : sur le PC, Sauvegardes → Appairer, puis scanne le QR.', 'warn', 6000);
+    return;
+  }
+  const base = location.origin;              // le téléphone ne parle qu'au PC qui lui a servi cette page
+  const quiSuisJe = enTeteAppareil(vault.value);
   try {
-    const m = await fetch(base + '/api/pos/backup/manifest').then(r => r.json());
+    const rm = await fetch(base + '/api/pos/backup/manifest', {headers: quiSuisJe});
+    if (rm.status === 401) { if (manual) toast('Ce téléphone n\'est plus reconnu par le PC : ré-appaire-le.', 'warn', 6000); return; }
+    const m = await rm.json();
     if (!m.available) { if (manual) toast('Rien à sauvegarder côté PC', 'warn'); return; }
     // Le PC a changé de clé depuis l'appairage : ce téléphone ne saurait pas
     // rendre une sauvegarde chiffrée avec la nouvelle.
@@ -789,7 +813,7 @@ async function syncBackup(manual) {
       return;
     }
     if (await dbGet('backups', m.sha256)) { if (manual) toast('Déjà à jour ✓', 'info'); return; }
-    const resp = await fetch(base + '/api/pos/backup/download');
+    const resp = await fetch(base + '/api/pos/backup/download', {headers: quiSuisJe});
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const buf = await resp.arrayBuffer();
     const name = resp.headers.get('X-Backup-Name') || 'selffarm-backup.zip.vault';
@@ -950,36 +974,71 @@ async function resetAll() {
 }
 
 // ============ Boot ============
-// ============ Appairage coffre de sauvegarde (Lot C) ============
+// ============ Appairage du coffre de sauvegarde ============
+// Le QR porte, dans le FRAGMENT de l'adresse (jamais envoyé au serveur), un jeton et un
+// masque. Le téléphone tire son propre secret, le présente avec le jeton, puis attend que
+// l'utilisateur confirme l'appareil sur le PC. La clé du coffre ne lui arrive que masquée :
+// il la démasque avec le masque du QR. Rien de tout cela n'a besoin de `crypto.subtle`,
+// absent en http:// sur le réseau.
+function b64uVersOctets(s) {
+  const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4));
+  return Uint8Array.from(b, c => c.charCodeAt(0));
+}
+function octetsVersB64u(o, rembourre) {
+  const s = btoa(String.fromCharCode(...o)).replace(/\+/g, '-').replace(/\//g, '_');
+  return rembourre ? s : s.replace(/=+$/, '');
+}
+function enTeteAppareil(coffre) { return {'X-SelfFarm-Appareil': coffre.appareil + '.' + coffre.secret}; }
+
 async function tryPairing() {
-  const token = new URLSearchParams(location.search).get('pair');
-  if (!token) return;
-  // Le service worker peut rouvrir la page sur son URL d'ouverture, jeton compris :
-  // un jeton déjà consommé ici ne se rejoue pas (le PC le refuserait).
-  const deja = await dbGet('settings', 'pair_token');
-  if (deja && deja.value === token) { history.replaceState(null, '', location.pathname); return; }
+  const m = /^#a=([A-Za-z0-9_-]{20,})\.([A-Za-z0-9_-]{40,})$/.exec(location.hash);
+  // Le fragment quitte l'adresse tout de suite : ni l'historique ni une capture ne le gardent.
+  if (location.hash) history.replaceState(null, '', location.pathname);
+  if (!m) { await reprendreAppairage(); return; }
+  const [, jeton, masque] = m;
+  const secret = octetsVersB64u(crypto.getRandomValues(new Uint8Array(32)));
   try {
-    const base = app.pcUrl || location.origin;
-    const r = await fetch(base + '/api/pos/pair', {
+    const r = await fetch('/api/pos/pair', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({token, label: navigator.userAgent.includes('Android') ? 'Android' : 'Téléphone'})
+      body: JSON.stringify({jeton, secret, nom: navigator.userAgent.includes('Android') ? 'Android' : 'Téléphone'})
     });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!r.ok) throw new Error(r.status === 403 ? 'QR expiré ou déjà utilisé : affiche-en un nouveau sur le PC' : 'HTTP ' + r.status);
     const data = await r.json();
-    await dbPut('settings', {key: 'vault', value: {
-      device_id: data.device_id, vault_key: data.vault_key, vault_key_id: data.vault_key_id,
-      server_url: data.server_url
-    }});
-    await dbPut('settings', {key: 'pair_token', value: token});
-    if (data.server_url) {
-      app.pcUrl = data.server_url;
-      await dbPut('settings', {key: 'pc_url', value: app.pcUrl});
-    }
-    toast('🔐 Coffre de sauvegarde appairé', 'info', 3000);
+    await dbPut('settings', {key: 'appairage', value: {appareil: data.appareil, secret, masque}});
+    toast('📱 Présenté au PC. Confirme ce téléphone sur le PC (Sauvegardes → Appairer).', 'info', 6000);
+    await reprendreAppairage();
   } catch (e) {
-    toast('Appairage échoué : ' + e.message, 'error', 3500);
-  } finally {
-    history.replaceState(null, '', location.pathname); // jeton one-time → on nettoie l'URL
+    toast('Appairage échoué : ' + e.message, 'error', 5000);
+  }
+}
+
+// Attend la confirmation sur le PC, puis range la clé démasquée. Repris à chaque ouverture
+// tant que la confirmation n'est pas venue.
+async function reprendreAppairage() {
+  const enCours = await dbGet('settings', 'appairage');
+  if (!enCours || !enCours.value) return;
+  const a = enCours.value;
+  for (let essai = 0; essai < 90; essai++) {
+    let r;
+    try { r = await fetch('/api/pos/pair/cle', {headers: enTeteAppareil(a)}); }
+    catch (e) { return; }                                   // PC injoignable : on reprendra
+    if (r.status === 202) { await new Promise(ok => setTimeout(ok, 2000)); continue; }
+    if (r.status === 401 || r.status === 410) {             // refusé sur le PC, ou clé déjà remise
+      await dbDelete('settings', 'appairage');
+      toast('Appairage refusé ou périmé : rescanne un QR sur le PC.', 'warn', 5000);
+      return;
+    }
+    if (!r.ok) return;
+    const data = await r.json();
+    const masquee = b64uVersOctets(data.coffre_masque), masque = b64uVersOctets(a.masque);
+    const cle = octetsVersB64u(masquee.map((o, k) => o ^ masque[k]), true);
+    await dbPut('settings', {key: 'vault', value: {
+      appareil: a.appareil, secret: a.secret, vault_key: cle, vault_key_id: data.coffre_id}});
+    await dbDelete('settings', 'appairage');
+    fetch('/api/pos/pair/recue', {method: 'POST', headers: enTeteAppareil(a)}).catch(() => {});
+    toast('🔐 Coffre de sauvegarde appairé', 'info', 3000);
+    syncBackup(false);
+    return;
   }
 }
 
@@ -995,17 +1054,11 @@ async function tryPairing() {
   }
 
   // URL PC : charge depuis settings, ou auto-détecte l'origine actuelle si même-host
-  const pcUrlStored = await dbGet('settings', 'pc_url');
-  if (pcUrlStored && pcUrlStored.value) {
-    app.pcUrl = pcUrlStored.value;
-  } else if (location.origin && location.protocol.startsWith('http')) {
-    // PWA chargée depuis le PC en LAN → même origin = même PC
-    app.pcUrl = location.origin;
-    await dbPut('settings', {key: 'pc_url', value: app.pcUrl});
-  }
+  // Le PC est celui qui a servi cette page : il n'ouvre plus rien à une autre origine.
+  app.pcUrl = location.origin;
 
-  // Appairage du coffre si le QR portait ?pair=<jeton>, puis dépôt auto best-effort
-  await tryPairing();
+  // Appairage du coffre si le QR portait son fragment, ou reprise d'un appairage en attente
+  tryPairing();
 
   updateNet();
   setScreen('caisse');

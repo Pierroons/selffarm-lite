@@ -17,6 +17,8 @@ FERMEES = [
     ("GET", "/api/pos/hotspot-status"), ("GET", "/api/pos/qr-code"), ("GET", "/api/pos/qr-code?url=http://x.invalid"),
     ("GET", "/pos/coffre/appairer"), ("POST", "/api/pos/pair"),
     ("GET", "/api/pos/backup/manifest"), ("GET", "/api/pos/backup/download"),
+    ("GET", "/api/pos/pair/cle"), ("POST", "/api/pos/pair/recue"), ("POST", "/api/pos/marche"),
+    ("POST", "/pos/coffre/appairer"), ("POST", "/pos/coffre/appareils/x/confirmer"), ("POST", "/pos/coffre/appareils/x/revoquer"),
 ]
 
 
@@ -28,7 +30,7 @@ def test_en_demonstration_la_route_n_existe_pas(client, monkeypatch, methode, ch
     assert "192.168." not in r.text and "pair=" not in r.text
 
 
-@pytest.mark.parametrize("methode, chemin", [f for f in FERMEES if f[0] == "GET" and "backup" not in f[1]])
+@pytest.mark.parametrize("methode, chemin", [f for f in FERMEES if f[0] == "GET" and "backup" not in f[1] and "pair/" not in f[1]])
 def test_hors_demonstration_la_route_repond(client, methode, chemin):
     """Le témoin : sans lui, un 404 venu d'ailleurs ferait passer le test précédent."""
     attendu = (200, 404) if chemin.endswith("qr-code") else (200,)      # sans adresse du réseau, pas de QR par défaut
@@ -36,11 +38,11 @@ def test_hors_demonstration_la_route_repond(client, methode, chemin):
 
 
 def test_en_demonstration_un_jeton_valide_n_ouvre_rien(client, monkeypatch):
-    from self_pos.devices import new_pair_token
-    jeton = new_pair_token()
+    from self_pos.devices import frapper_jeton
+    jeton, _ = frapper_jeton()
     monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
-    r = client.post("/api/pos/pair", json={"token": jeton})
-    assert r.status_code == 404 and "vault_key" not in r.text
+    r = client.post("/api/pos/pair", json={"jeton": jeton, "secret": "s" * 43})
+    assert r.status_code == 404 and "appareil" not in r.text
 
 
 def _sonde(mode: str) -> list[str]:

@@ -1,22 +1,43 @@
-"""self_pos.devices — appairage des supports mobiles (coffre de sauvegarde).
+"""self_pos.devices — appairage des téléphones (coffre de sauvegarde).
 
-Modèle (Partie D du plan backup) : à l'appairage (scan d'un QR portant un jeton
-one-time), le PC confie au tel la clé de coffre + un identifiant d'appareil. Le tel
-devient un « support de confiance » : il reçoit des backups chiffrés et, pour les
-rendre à un PC (neuf ou non), les exporte en un fichier que le PC importe par
-/backup/restore. Zéro clé à gérer pour l'utilisateur.
+Le téléphone devient un « support de confiance » : il reçoit des sauvegardes chiffrées
+et, pour les rendre à un PC, les exporte en un fichier que le PC importe.
 
-- Jetons d'appairage : one-time, en mémoire, TTL court (anti-rejeu).
-- Registre des appareils appairés : persisté (`pos_devices.json` dans le data dir).
+Ce que l'appairage garantit, et à qui il résiste :
+- **le jeton** n'est frappé que par un geste sur la machine, il est seul vivant et meurt
+  en deux minutes ; il voyage dans le fragment de l'adresse du QR, que le navigateur
+  n'envoie jamais ;
+- **la clé du coffre ne traverse plus le réseau en clair** : le QR porte un masque
+  aléatoire, et la machine ne rend que la clé masquée. Il faut avoir vu le QR ET lu le
+  réseau pour l'obtenir ;
+- **l'appareil prouve qu'il est lui** par un secret qu'il a tiré lui-même ; la machine
+  n'en garde que l'empreinte ;
+- **rien n'est rendu avant une confirmation sur la machine** : qui photographie le QR et
+  le joue avant le téléphone attendu apparaît à l'écran, et se refuse d'un clic.
+
+Sans HTTPS, tout cela écarte le curieux et le site piégé ; pas celui qui AGIT sur le
+réseau du téléphone (il réécrit la page en transit).
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
+import os
 import secrets
 import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+
+PAIR_TTL_S = 120.0
+APPAREILS_MAX = 10
+SECRET_MIN = 32          # caractères du secret d'appareil, en base64 pour URL
+TAILLE_CLE = 32          # octets de la clé du coffre, donc du masque
+
+# Un seul jeton vivant : {"jeton", "masque", "exp"} ou None.
+_JETON: dict | None = None
 
 
 def _data_dir() -> Path:
@@ -28,62 +49,154 @@ def _devices_path() -> Path:
     return _data_dir() / "pos_devices.json"
 
 
-# ── Jetons d'appairage one-time (mémoire) ─────────────────────────────────────
-PAIR_TTL_S = 300  # 5 minutes
-_PAIR_TOKENS: dict[str, float] = {}  # token → epoch d'expiration
+def _b64(octets: bytes) -> str:
+    return base64.urlsafe_b64encode(octets).decode("ascii").rstrip("=")
 
 
-def new_pair_token(ttl_s: float = PAIR_TTL_S) -> str:
-    """Crée un jeton d'appairage à durée de vie courte (à encoder dans le QR)."""
-    now = time.time()
-    for k in [k for k, exp in _PAIR_TOKENS.items() if exp < now]:
-        _PAIR_TOKENS.pop(k, None)
-    tok = secrets.token_urlsafe(24)
-    _PAIR_TOKENS[tok] = now + ttl_s
-    return tok
+# ── Le jeton d'appairage ──────────────────────────────────────────────────────
+def frapper_jeton(ttl_s: float = PAIR_TTL_S) -> tuple[str, str]:
+    """Frappe LE jeton d'appairage et son masque ; le précédent meurt. Rend (jeton, masque),
+    tous deux à écrire dans le fragment de l'adresse du QR."""
+    global _JETON
+    _JETON = {"jeton": secrets.token_urlsafe(24), "masque": secrets.token_bytes(TAILLE_CLE),
+              "exp": time.time() + ttl_s}
+    return _JETON["jeton"], _b64(_JETON["masque"])
 
 
-def consume_pair_token(tok: str) -> bool:
-    """Valide ET consomme un jeton (one-time). False si inconnu/expiré/déjà utilisé."""
-    if not tok:
-        return False
-    exp = _PAIR_TOKENS.pop(tok, None)
-    return exp is not None and exp >= time.time()
+def consommer_jeton(jeton) -> bytes | None:
+    """Consomme le jeton s'il est le vivant : rend son masque, une seule fois."""
+    global _JETON
+    courant = _JETON
+    if not courant or not isinstance(jeton, str) or not jeton:
+        return None
+    if not hmac.compare_digest(jeton.encode(), courant["jeton"].encode()):
+        return None
+    _JETON = None
+    return courant["masque"] if courant["exp"] >= time.time() else None
 
 
-# ── Registre des appareils appairés (persisté) ────────────────────────────────
+def masquer(cle: bytes, masque: bytes) -> str:
+    """La clé du coffre telle qu'elle voyage : OU exclusif avec le masque du QR."""
+    if len(cle) != TAILLE_CLE or len(masque) != TAILLE_CLE:
+        raise ValueError("clé et masque doivent faire la même taille")
+    return _b64(bytes(a ^ b for a, b in zip(cle, masque, strict=True)))
+
+
+# ── Le registre des appareils ─────────────────────────────────────────────────
 def load_devices() -> dict:
     p = _devices_path()
     if p.exists():
         try:
-            return json.loads(p.read_text())
+            d = json.loads(p.read_text())
+            return d if isinstance(d, dict) else {}
         except (json.JSONDecodeError, OSError):
             return {}
     return {}
 
 
 def save_devices(d: dict) -> None:
-    _devices_path().write_text(json.dumps(d, indent=2, ensure_ascii=False))
+    """Écrit le registre d'un seul geste, lisible de son seul propriétaire."""
+    p = _devices_path()
+    tmp = p.with_suffix(".json.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=2, ensure_ascii=False)
+    tmp.replace(p)
 
 
-def register_device(label: str = "") -> str:
-    """Enregistre un nouvel appareil appairé, retourne son device_id."""
-    device_id = uuid.uuid4().hex
+def _empreinte(secret: str) -> str:
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def inscrire_appareil(secret, nom="", masque: bytes = b"") -> str:
+    """Inscrit un appareil EN ATTENTE de confirmation. Lève ValueError si le secret est
+    trop court ou si le registre est plein."""
+    if not isinstance(secret, str) or len(secret) < SECRET_MIN or len(secret) > 200:
+        raise ValueError("secret d'appareil invalide")
     d = load_devices()
-    d[device_id] = {
+    if len(d) >= APPAREILS_MAX:
+        raise ValueError(f"déjà {APPAREILS_MAX} appareils : révoques-en un sur le PC")
+    appareil = uuid.uuid4().hex
+    d[appareil] = {
         "paired_at": datetime.now(UTC).isoformat(),
-        "label": (label or "Téléphone").strip()[:60],
+        "label": (nom if isinstance(nom, str) and nom.strip() else "Téléphone").strip()[:60],
         "last_seen": None,
+        "empreinte": _empreinte(secret),
+        "confirme": False,
+        # Gardé le temps de la confirmation seulement, pour masquer la clé à ce moment-là.
+        "masque": _b64(masque),
     }
     save_devices(d)
-    return device_id
+    return appareil
 
 
-def touch_device(device_id: str) -> bool:
-    """Met à jour last_seen d'un appareil connu. False si inconnu."""
+def confirmer_appareil(appareil: str) -> bool:
     d = load_devices()
-    if device_id not in d:
+    if appareil not in d or not d[appareil].get("empreinte"):
         return False
-    d[device_id]["last_seen"] = datetime.now(UTC).isoformat()
+    d[appareil]["confirme"] = True
     save_devices(d)
     return True
+
+
+def revoquer_appareil(appareil: str) -> bool:
+    d = load_devices()
+    if d.pop(appareil, None) is None:
+        return False
+    save_devices(d)
+    return True
+
+
+def _lire_en_tete(en_tete) -> tuple[str, dict] | None:
+    """`<appareil>.<secret>` → (appareil, fiche) si le secret est le sien, confirmé ou non."""
+    if not isinstance(en_tete, str) or "." not in en_tete or len(en_tete) > 300:
+        return None
+    appareil, _, secret = en_tete.partition(".")
+    fiche = load_devices().get(appareil)
+    if not isinstance(fiche, dict) or not fiche.get("empreinte"):
+        return None      # inconnu, ou appairé avant que l'appareil ait un secret
+    if not hmac.compare_digest(_empreinte(secret), fiche["empreinte"]):
+        return None
+    return appareil, fiche
+
+
+def appareil_presente(en_tete) -> tuple[str, dict] | None:
+    return _lire_en_tete(en_tete)
+
+
+def appareil_confirme(en_tete) -> str | None:
+    """L'identifiant d'un appareil qui présente son secret ET que la machine a confirmé."""
+    lu = _lire_en_tete(en_tete)
+    if lu is None or not lu[1].get("confirme"):
+        return None
+    appareil, fiche = lu
+    # `last_seen` au plus une fois par minute : chaque requête n'écrit pas le registre.
+    vu = fiche.get("last_seen")
+    maintenant = datetime.now(UTC)
+    if not vu or (maintenant - datetime.fromisoformat(vu)).total_seconds() >= 60:
+        d = load_devices()
+        if appareil in d:
+            d[appareil]["last_seen"] = maintenant.isoformat()
+            save_devices(d)
+    return appareil
+
+
+def cle_masquee(appareil: str, cle: bytes) -> str | None:
+    """La clé du coffre masquée pour cet appareil confirmé, tant que son masque est gardé."""
+    fiche = load_devices().get(appareil) or {}
+    if not fiche.get("confirme") or not fiche.get("masque"):
+        return None
+    masque = base64.urlsafe_b64decode(fiche["masque"] + "=" * (-len(fiche["masque"]) % 4))
+    return masquer(cle, masque)
+
+
+def oublier_masque(appareil: str) -> None:
+    d = load_devices()
+    if appareil in d and d[appareil].pop("masque", None) is not None:
+        save_devices(d)
+
+
+def a_reappairer() -> int:
+    """Les appareils appairés avant qu'un secret existe : ils ne sont plus reconnus."""
+    return sum(1 for f in load_devices().values() if isinstance(f, dict) and not f.get("empreinte"))
