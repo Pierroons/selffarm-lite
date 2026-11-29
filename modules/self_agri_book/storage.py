@@ -18,7 +18,7 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 log = logging.getLogger("self_agri_book.storage")
@@ -443,6 +443,10 @@ def apply_module_migrations(module: str, migrations: list[tuple[int, str, str]])
 # de la fusionner.
 MIGRATIONS_DES_MODULES: dict[str, list[tuple[int, str, str]]] = {}
 
+# Les verticales que cette version de l'app sait importer. Le registre des migrations
+# d'une base RESTAURÉE vient de l'archive : un nom qui n'est pas ici n'est jamais importé.
+VERTICALES_CONNUES = frozenset({"self_culture", "self_elevage", "self_pa"})
+
 
 def register_module_migrations(module: str, migrations: list[tuple[int, str, str]]) -> None:
     MIGRATIONS_DES_MODULES[module] = migrations
@@ -454,6 +458,8 @@ def migrations_du_module(module: str) -> list[tuple[int, str, str]] | None:
     Le paquet d'une verticale porte le nom de son espace dans `_schema_migrations`
     et inscrit ses migrations quand on l'importe.
     """
+    if module not in VERTICALES_CONNUES:
+        return None
     if module not in MIGRATIONS_DES_MODULES:
         try:
             importlib.import_module(module)
@@ -586,6 +592,21 @@ def _last_hash_chain() -> str:
     return row["hash_data"] if row and row["hash_data"] else ""
 
 
+MONTANT_MAX = Decimal(1_000_000_000)
+
+
+def montant_valide(valeur, nom: str = "montant") -> Decimal:
+    """Un montant fini, positif ou nul, au plus `MONTANT_MAX`. `NaN`, l'infini et un
+    signe négatif sont refusés : un avoir est un document à part, pas un montant négatif."""
+    try:
+        d = valeur if isinstance(valeur, Decimal) else Decimal(str(valeur))
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError(f"{nom} : nombre attendu") from None
+    if not d.is_finite() or d < 0 or d > MONTANT_MAX:
+        raise ValueError(f"{nom} : montant attendu entre 0 et {MONTANT_MAX}")
+    return d
+
+
 def save_ecriture(
     *,
     date_operation: date,
@@ -620,6 +641,10 @@ def save_ecriture(
         - created_bool = True → nouvelle écriture insérée
         - created_bool = False → écriture pré-existante retournée (dedup)
     """
+    montant_valide(montant_ttc, "montant TTC")
+    for nom, valeur in (("montant HT", montant_ht), ("montant de TVA", montant_tva)):
+        if valeur is not None:
+            montant_valide(valeur, nom)
     init_db()
     # Dédup : si source_module+source_id déjà présent, retourne l'existant
     if not allow_duplicate and source_module and source_id:

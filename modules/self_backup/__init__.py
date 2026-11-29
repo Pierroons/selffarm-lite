@@ -27,6 +27,34 @@ log = logging.getLogger("self_backup")
 
 MANIFEST_VERSION = 1
 
+# Bornes d'une archive à restaurer, lues dans son index AVANT toute décompression :
+# 510 Kio envoyés suffisaient à faire lire 512 Mio en mémoire.
+ARCHIVE_ENTREES_MAX = 20_000
+ARCHIVE_DECOMPRESSEE_MAX = 512 * 1024 * 1024
+
+
+def _entier(valeur, nom: str) -> int:
+    """Un entier du manifest ; un booléen, un flottant ou une chaîne n'en sont pas."""
+    if isinstance(valeur, bool) or not isinstance(valeur, int):
+        raise ValueError(f"Archive invalide : {nom} n'est pas un entier")  # noqa: TRY004 — la route rend 400 sur ValueError
+    return valeur
+
+
+def _lire_manifest(brut: bytes) -> dict:
+    """Le manifest d'une archive, ramené à la forme que la suite suppose."""
+    try:
+        manifest = json.loads(brut.decode("utf-8"))
+    except (ValueError, RecursionError) as e:
+        raise ValueError(f"Archive invalide : manifest.json illisible ({type(e).__name__})") from None
+    if not isinstance(manifest, dict):
+        raise ValueError("Archive invalide : manifest.json n'est pas un objet")  # noqa: TRY004 — la route rend 400 sur ValueError
+    manifest["manifest_version"] = _entier(manifest.get("manifest_version", 0), "manifest_version")
+    if manifest.get("schema_version") is not None:
+        manifest["schema_version"] = _entier(manifest["schema_version"], "schema_version")
+    if not isinstance(manifest.get("stats"), dict):
+        manifest["stats"] = {}
+    return manifest
+
 
 def _db_path() -> Path:
     """Chemin courant de la DB compta (même résolution que self_agri_book.storage) :
@@ -229,14 +257,19 @@ def restore_from_bytes(zip_bytes: bytes, confirm_rollback: bool = False) -> dict
 
     buf = io.BytesIO(zip_bytes)
     with zipfile.ZipFile(buf, "r") as zf:
-        names = zf.namelist()
+        infos = zf.infolist()
+        if len(infos) > ARCHIVE_ENTREES_MAX:
+            raise ValueError(f"Archive invalide : plus de {ARCHIVE_ENTREES_MAX} entrées")
+        if sum(i.file_size for i in infos) > ARCHIVE_DECOMPRESSEE_MAX:
+            raise ValueError("Archive invalide : contenu décompressé trop volumineux")
+        names = [i.filename for i in infos]
         if "compta.db" not in names:
             raise ValueError("Archive invalide : compta.db absent")
         if "manifest.json" not in names:
             raise ValueError("Archive invalide : manifest.json absent")
 
-        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
-        if manifest.get("manifest_version", 0) > MANIFEST_VERSION:
+        manifest = _lire_manifest(zf.read("manifest.json"))
+        if manifest["manifest_version"] > MANIFEST_VERSION:
             raise ValueError(
                 f"Manifest version {manifest['manifest_version']} non supportée "
                 f"(max supporté : {MANIFEST_VERSION})"
@@ -259,6 +292,8 @@ def restore_from_bytes(zip_bytes: bytes, confirm_rollback: bool = False) -> dict
         # PDF de factures archivés (optionnels, présents si backup B1+)
         facture_members = [n for n in names if n.startswith("factures/") and n.lower().endswith(".pdf")]
         factures_data = {n: zf.read(n) for n in facture_members}
+        # Un fichier nommé .pdf qui n'en est pas un n'entre pas dans l'archive des factures.
+        factures_data = {n: c for n, c in factures_data.items() if c.startswith(b"%PDF-")}
 
     sha256_actual = hashlib.sha256(db_bytes).hexdigest()
     sha256_expected = manifest.get("db_sha256")
