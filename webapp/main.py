@@ -222,7 +222,6 @@ async def require_onboarding(request: Request, call_next):
     return await call_next(request)
 
 
-@app.middleware("http")
 async def no_cache_service_worker(request: Request, call_next):
     """No-cache sur le service worker (et version.json) — garde-fou PWA #2 :
     le navigateur est forcé de re-fetcher le SW à chaque visite (pas de cache stale)."""
@@ -277,7 +276,6 @@ CSP_CARTO = _politique(_CSP_CARTO)
 _SANS_CSP = {app.docs_url, app.redoc_url, app.swagger_ui_oauth2_redirect_url}
 
 
-@app.middleware("http")
 async def security_headers(request: Request, call_next):
     resp = await call_next(request)
     path = request.url.path
@@ -288,15 +286,35 @@ async def security_headers(request: Request, call_next):
     return resp
 
 
+# ── L'application du téléphone ────────────────────────────────────────────────
+# Ce que le réseau reçoit n'est pas l'application avec un filtre : c'est une seconde
+# application, qui ne contient que les routes du téléphone. Une route ajoutée demain
+# ailleurs n'y existe pas, et une erreur de la garde ne peut pas servir ce qui n'y est pas.
+app_telephone = FastAPI(title="SelfFarm-Lite — caisse du téléphone", version=__version__,
+                        docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app_telephone.get("/healthz", include_in_schema=False)
+def healthz_telephone():
+    return {"status": "ok"}
+
+
+# Les mêmes en-têtes de sécurité pour les deux applications : posés ici, d'un seul geste.
+for _application in (app, app_telephone):
+    _application.middleware("http")(no_cache_service_worker)
+    _application.middleware("http")(security_headers)
+
+
 # La garde se pose APRÈS toutes les autres couches : la dernière ajoutée est la plus
 # extérieure, et elle doit juger avant la session et avant la redirection d'installation.
-app.add_middleware(Garde)
+app.add_middleware(Garde, telephone=app_telephone)
 
 
 # Static
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_DIR.mkdir(exist_ok=True)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app_telephone.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 # Routers
 app.include_router(home_router)
@@ -312,6 +330,8 @@ app.include_router(backup_router)
 app.include_router(onboarding_router)
 app.include_router(roadmap_router)
 app.include_router(pos_router)
+app.include_router(pos_module.router_telephone)
+app_telephone.include_router(pos_module.router_telephone)
 app.include_router(modules_route_router)
 
 

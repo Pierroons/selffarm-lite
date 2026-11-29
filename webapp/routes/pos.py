@@ -65,6 +65,10 @@ log = logging.getLogger(__name__)
 IMPORT_MARCHE_MAX = 8 * 1024 * 1024
 
 router = APIRouter(tags=["pos"])
+# Les routes du TÉLÉPHONE. Elles seules composent l'application que le réseau reçoit
+# (`webapp/main.py`, `app_telephone`) : une route inscrite sur `router` n'existe pas pour
+# un appareil du réseau, et l'ouvrir demande de l'écrire ici, où le diff la montre.
+router_telephone = APIRouter(tags=["pos-telephone"])
 
 TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -632,7 +636,7 @@ async def pos_session_chargement(request: Request, session_id: int):
     )
 
 
-@router.get("/pos/mobile", response_class=HTMLResponse)
+@router_telephone.get("/pos/mobile", response_class=HTMLResponse)
 async def pos_mobile(request: Request):
     """PWA mobile autonome — single-page, IndexedDB, offline-first."""
     return templates.TemplateResponse(
@@ -713,19 +717,13 @@ async def pos_mode_marche(request: Request):
     )
 
 
-@router.get("/api/pos/health")
-async def api_pos_health():
-    """Endpoint de ping pour la PWA mobile (CORS permissif).
-
-    Retourne un JSON simple : {ok, app, version, pos_ready}.
-    Utilisé par la PWA pour afficher le point vert/rouge.
-    """
-    return JSONResponse({
-        "ok": True,
-        "app": "selffarm-lite",
-        "version": __version__,
-        "pos_ready": True,
-    }, headers={"Access-Control-Allow-Origin": "*"})
+@router_telephone.get("/api/pos/health")
+async def api_pos_health(request: Request):
+    """Le point vert ou rouge de la caisse du téléphone. Hors de la machine, la réponse ne
+    dit que « ok » : ni l'application, ni sa version."""
+    if not request.scope.get("state", {}).get("machine"):
+        return JSONResponse({"ok": True})
+    return JSONResponse({"ok": True, "app": "selffarm-lite", "version": __version__, "pos_ready": True})
 
 
 def _hors_demonstration() -> None:
@@ -772,7 +770,7 @@ async def api_pos_qr_code(url: str | None = None):
 
 
 # ── Coffre de sauvegarde mobile : appairage (Lot C, Partie D) ────────────────
-@router.post("/api/pos/pair")
+@router_telephone.post("/api/pos/pair")
 async def api_pos_pair(request: Request):
     """Appairage du coffre : le tel présente le jeton du QR, reçoit la clé de coffre."""
     _hors_demonstration()
@@ -819,7 +817,7 @@ _POS_BACKUP_CORS = {
 }
 
 
-@router.get("/api/pos/backup/manifest")
+@router_telephone.get("/api/pos/backup/manifest")
 async def api_pos_backup_manifest():
     """Empreinte du backup courant — le tel compare pour savoir s'il doit re-télécharger,
     et l'empreinte de la clé qui le chiffrera, pour savoir s'il saura le rendre."""
@@ -838,7 +836,7 @@ async def api_pos_backup_manifest():
     }, headers=_POS_BACKUP_CORS)
 
 
-@router.get("/api/pos/backup/download")
+@router_telephone.get("/api/pos/backup/download")
 async def api_pos_backup_download():
     """Sert le backup courant CHIFFRÉ (clé de coffre) à déposer sur le tel."""
     _hors_demonstration()

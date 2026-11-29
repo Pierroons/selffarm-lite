@@ -37,6 +37,7 @@ class Verdict:
     statut: int          # 200 : servie ; sinon le code du refus
     motif: str = ""
     machine: bool = False     # la requête vient de la machine où tourne l'application
+    reduite: bool = False     # elle ne reçoit que l'application du téléphone
 
 
 def _adresse(texte: str):
@@ -76,6 +77,15 @@ def _boucle(texte) -> bool:
     return ip is not None and ip.is_loopback
 
 
+RESEAUX_LOCAUX = tuple(ipaddress.ip_network(r) for r in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"))
+
+
+def _du_reseau_local(texte) -> bool:
+    ip = _adresse(str(texte)) if texte else None
+    return ip is not None and any(ip.version == r.version and ip in r for r in RESEAUX_LOCAUX)
+
+
 def juger(*, situation: str, noms: frozenset[str], methode: str, pair, serveur,
           en_tetes: dict[bytes, bytes]) -> Verdict:
     """Le verdict d'une requête. `pair` et `serveur` sont les adresses de la connexion,
@@ -92,6 +102,10 @@ def juger(*, situation: str, noms: frozenset[str], methode: str, pair, serveur,
                and hote[0] in HOTES_DE_LA_MACHINE)
     if situation == "local" and not machine:
         return Verdict(403, "cette installation ne sert que la machine où elle tourne")
+    if situation == "reseau" and not machine and not _du_reseau_local(pair):
+        # `reseau` veut dire le réseau local : une redirection de port oubliée ou une
+        # adresse publique de la machine n'ouvrent rien.
+        return Verdict(403, "cette installation ne sert que son réseau local")
 
     # 3. d'où vient la requête
     site = en_tetes.get(b"sec-fetch-site", b"").decode("latin-1").lower()
@@ -108,7 +122,7 @@ def juger(*, situation: str, noms: frozenset[str], methode: str, pair, serveur,
                       and en_tetes.get(b"sec-fetch-dest", b"").lower() == b"document")
         if not navigation:
             return Verdict(403, "requête émise par un autre site", machine)
-    return Verdict(200, machine=machine)
+    return Verdict(200, machine=machine, reduite=not machine and (situation == "reseau" or not selffarm_env.est_demo()))
 
 
 def _meme_origine(origine: str, hote_brut: str, noms: frozenset[str], situation: str) -> bool:
@@ -125,8 +139,9 @@ def _meme_origine(origine: str, hote_brut: str, noms: frozenset[str], situation:
 class Garde:
     """Intergiciel ASGI. Il se pose EN DERNIER, donc le plus à l'extérieur."""
 
-    def __init__(self, app):
+    def __init__(self, app, telephone=None):
         self.app = app
+        self.telephone = telephone      # l'application réduite ; sans elle, qui n'est pas la machine n'a rien
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -149,7 +164,12 @@ class Garde:
             await _refuser(send, verdict)
             return
         scope.setdefault("state", {})["machine"] = verdict.machine
-        await self.app(scope, receive, send)
+        if not verdict.reduite:
+            await self.app(scope, receive, send)
+        elif self.telephone is None:
+            await _refuser(send, Verdict(403, "rien n'est servi hors de la machine"))
+        else:
+            await self.telephone(scope, receive, send)
 
 
 async def _refuser(send, verdict: Verdict) -> None:

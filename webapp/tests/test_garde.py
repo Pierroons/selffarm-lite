@@ -64,7 +64,35 @@ def test_la_machine_est_une_connexion_de_la_boucle_a_la_boucle():
 def test_ce_qui_n_est_pas_la_machine_ne_l_est_dans_aucune_situation(cas):
     assert juge("local", **cas).statut == 403
     v = juge("reseau", **cas)
-    assert v.statut == 200 and v.machine is False
+    assert v.machine is False and (v.statut == 403 or v.reduite)
+
+
+VOISIN = "fd12:3456:789a::7"      # une adresse de réseau local (plage privée IPv6)
+
+
+@pytest.mark.parametrize("pair", [VOISIN, "fe80::1", "::ffff:169.254.10.4", "169.254.10.4"])
+def test_en_reseau_un_appareil_du_reseau_local_ne_recoit_que_l_application_reduite(pair):
+    v = juge("reseau", pair=pair, serveur="fd12:3456:789a::2", hote="[fd12:3456:789a::2]:8003")
+    assert v.statut == 200 and v.machine is False and v.reduite is True
+
+
+@pytest.mark.parametrize("pair", ["198.51.100.7", "2001:db8::7", "127.0.0.1", None, "x"])
+def test_en_reseau_ce_qui_ne_vient_ni_de_la_machine_ni_du_reseau_local_n_a_rien(pair):
+    v = juge("reseau", pair=pair, serveur="198.51.100.2", hote="198.51.100.2:8003")
+    assert v.statut == 403
+
+
+def test_la_machine_recoit_l_application_entiere():
+    for situation in ("local", "reseau"):
+        v = juge(situation)
+        assert v.machine and not v.reduite
+
+
+def test_en_relais_hors_demonstration_personne_ne_recoit_l_application_entiere(monkeypatch):
+    monkeypatch.setenv("SELFFARM_ENV", "prod")
+    assert juge("relais").reduite is True
+    monkeypatch.setenv("SELFFARM_ENV", "demo")
+    assert juge("relais").reduite is False          # la vitrine de la démonstration
 
 
 def test_une_adresse_v4_ecrite_en_v6_est_jugee_comme_la_v4():
@@ -146,7 +174,7 @@ def test_sous_un_autre_nom_rien_n_est_servi_pas_meme_une_page_absente():
 
 
 def test_un_appareil_du_reseau_n_a_rien_d_une_installation_locale():
-    c = TestClient(app, base_url="http://198.51.100.2:8001", client=("198.51.100.7", 40000), follow_redirects=False)
+    c = TestClient(app, base_url="http://[fd12:3456:789a::2]:8001", client=(VOISIN, 40000), follow_redirects=False)
     for chemin in ("/", "/backup/download", "/pos/mobile", "/healthz", "/n-existe-pas"):
         r = c.get(chemin)
         assert r.status_code == 403 and "set-cookie" not in r.headers, chemin
