@@ -60,6 +60,9 @@ from webapp import __version__
 
 log = logging.getLogger(__name__)
 
+# Un export de marché tient en quelques dizaines de kilo-octets.
+IMPORT_MARCHE_MAX = 8 * 1024 * 1024
+
 router = APIRouter(tags=["pos"])
 
 TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
@@ -144,6 +147,15 @@ async def pos_produits(request: Request):
     )
 
 
+def _emoji(saisi: str) -> str | None:
+    """Le pictogramme d'un produit : quelques caractères, sans rien qu'une page puisse lire
+    comme du balisage. La caisse et le téléphone l'insèrent dans leur HTML."""
+    propre = saisi.strip()
+    if not propre or len(propre) > 16 or any(c in "<>&\"'`" or ord(c) < 32 for c in propre):
+        return None
+    return propre
+
+
 @router.post("/pos/produits/new")
 async def pos_produit_new(
     nom: str = Form(...),
@@ -158,7 +170,7 @@ async def pos_produit_new(
             "prix_unitaire": float(prix_unitaire),
             "unite": unite.strip() or "pièce",
             "categorie": categorie.strip() or None,
-            "emoji": emoji.strip() or None,
+            "emoji": _emoji(emoji),
             "actif": 1,
         })
     except ValueError as e:
@@ -393,17 +405,30 @@ async def pos_import_marche(request: Request):
     upload = form.get("file")
     if not upload or not hasattr(upload, "read"):
         raise HTTPException(status_code=400, detail="Fichier manquant")
+    raw = await upload.read(IMPORT_MARCHE_MAX + 1)
+    if len(raw) > IMPORT_MARCHE_MAX:
+        raise HTTPException(status_code=413, detail="Fichier trop gros pour un export de marché")
     try:
-        raw = await upload.read()
         data = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        raise HTTPException(status_code=400, detail=f"JSON invalide : {e}")
+    except (ValueError, RecursionError) as e:
+        raise HTTPException(status_code=400, detail=f"JSON invalide : {type(e).__name__}")
 
-    if data.get("format") != "selffarm-pos-marche":
+    # Toute la forme se contrôle AVANT la création de la session : un fichier refusé à
+    # mi-chemin laissait une session ouverte, qui captait ensuite les nouvelles ventes.
+    if not isinstance(data, dict) or data.get("format") != "selffarm-pos-marche":
         raise HTTPException(status_code=400, detail="Format de fichier invalide (selffarm-pos-marche attendu)")
-
     session_data = data.get("session", {})
+    if not isinstance(session_data, dict):
+        raise HTTPException(status_code=400, detail="Champ 'session' attendu en objet")
+    for champ in ("chargement", "ventes", "residus"):
+        lignes = data.get(champ, [])
+        if not isinstance(lignes, list) or not all(isinstance(x, dict) for x in lignes):
+            raise HTTPException(status_code=400, detail=f"Champ '{champ}' attendu en liste d'objets")
     date_marche = session_data.get("date_marche") or datetime.now().date().isoformat()
+    try:
+        date.fromisoformat(str(date_marche))
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Date de marché invalide : {date_marche!r}") from None
     lieu = session_data.get("lieu") or "Marché mobile"
     notes_extra = session_data.get("notes") or ""
 

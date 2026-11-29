@@ -105,7 +105,7 @@ function renderPanier() {
   vide.classList.remove('show');
   body.innerHTML = lignes.map(l => `
     <div class="panier-ligne">
-      <span class="emo">${l.emoji || '🌿'}</span>
+      <span class="emo">${escapeHtml(l.emoji || '🌿')}</span>
       <div class="info">
         <div class="nom-l">${escapeHtml(l.nom)}</div>
         <div class="meta-l">${fmtEur(l.prix)} / ${escapeHtml(l.unite)}</div>

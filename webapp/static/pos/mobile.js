@@ -269,7 +269,7 @@ async function renderCaisse() {
     const btn = document.createElement('button');
     btn.className = 'produit-btn';
     btn.innerHTML = `
-      <div class="emoji">${p.emoji || '🌿'}</div>
+      <div class="emoji">${escapeHtml(p.emoji || '🌿')}</div>
       <div class="nom">${escapeHtml(p.nom)}</div>
       <div class="prix">${fmtEur(p.prix_unitaire)}</div>
       ${reste !== null ? `<div class="stock-info">${reste.toFixed(1)} / ${charged} ${escapeHtml(p.unite)}</div>` : `<div class="stock-info">/ ${escapeHtml(p.unite)}</div>`}
@@ -387,7 +387,7 @@ function renderPanier() {
   div.innerHTML = `
     ${lignes.map(l => `
       <div class="panier-row">
-        <span class="emo">${l.emoji || '🌿'}</span>
+        <span class="emo">${escapeHtml(l.emoji || '🌿')}</span>
         <div class="info">
           <div class="nom-l">${escapeHtml(l.nom)}</div>
           <div class="meta-l">${fmtEur(l.prix)} / ${escapeHtml(l.unite)}</div>
@@ -486,7 +486,7 @@ async function renderCatalogue() {
       const checked = !!chg;
       html += `
         <div class="toggle-row">
-          <span class="emo">${p.emoji || '🌿'}</span>
+          <span class="emo">${escapeHtml(p.emoji || '🌿')}</span>
           <div class="info">
             <div class="nom">${escapeHtml(p.nom)}</div>
             <div class="meta">${fmtEur(p.prix_unitaire)} / ${escapeHtml(p.unite)}</div>
@@ -514,7 +514,7 @@ async function renderCatalogue() {
     const visible = app.visibility[p.id] !== false;
     html += `
       <div class="toggle-row">
-        <span class="emo">${p.emoji || '🌿'}</span>
+        <span class="emo">${escapeHtml(p.emoji || '🌿')}</span>
         <div class="info">
           <div class="nom">${escapeHtml(p.nom)}</div>
           <div class="meta">${fmtEur(p.prix_unitaire)} / ${escapeHtml(p.unite)}</div>
