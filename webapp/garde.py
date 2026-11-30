@@ -20,12 +20,18 @@ tout ce qu'elle lit lui est passé en argument.
 **Trois choses qu'elle ne peut pas tenir, et qu'il faut savoir** (relecture indépendante
 du 30/11/2026) :
 
-- **un relais posé sur la machine même, qui n'ajoute aucun en-tête** — `proxy_pass` nu,
-  tunnel SSH, service caché — rend la connexion indiscernable de celle du navigateur
-  local : tout visiteur devient « la machine ». Rien dans la requête ne permet de les
-  séparer. Qui met un frontal devant doit déclarer `SELFFARM_SITUATION=relais` ; la
-  garde journalise une alerte dès qu'un en-tête de relais arrive sans cette déclaration,
-  mais un frontal muet ne laisse aucune trace ;
+- **un relais posé sur la machine même, qui n'ajoute aucun en-tête ET appelle
+  l'application sous un nom local** — le `proxy_pass` nu de nginx, qui remplace `Host`
+  par l'hôte de l'amont, ou un tunnel SSH vers `localhost` — rend la connexion
+  indiscernable de celle du navigateur local : tout visiteur devient « la machine », et
+  reçoit la comptabilité et les sauvegardes. Mesuré le 30/11/2026 : `/compta` et le ZIP
+  de sauvegarde servis à un visiteur distant, l'application ne voyant jamais que
+  `127.0.0.1`. Rien dans la requête ne permet de les séparer. Qui met un frontal devant
+  doit déclarer `SELFFARM_SITUATION=relais` ; la garde journalise une alerte dès qu'un
+  en-tête de relais arrive sans cette déclaration, mais un frontal muet ne laisse aucune
+  trace. **Un service caché Tor n'est PAS dans ce cas** (mesuré) : le navigateur envoie
+  le nom en `.onion`, qui n'est pas un nom de la machine, donc son visiteur est refusé
+  ou réduit comme n'importe quel autre ;
 - **le plafond des corps est appliqué par l'application, pas par le serveur** : le
   lecteur HTTP a déjà lu les octets en mémoire quand la garde rend 413. Borner en amont
   demande un frontal ;
