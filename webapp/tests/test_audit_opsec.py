@@ -172,3 +172,51 @@ def test_un_message_vide_ne_declenche_rien(depot, tmp_path):
     message = tmp_path / "msg.txt"
     message.write_text("")
     assert _audit(d, motifs, "--message", str(message)).returncode == 0
+
+
+# ── Le mode `--message` : rendre 0 sans avoir lu ────────────────────────────
+# Mesuré le 30/11/2026 : le fichier absent, l'argument oublié et le fichier illisible
+# rendaient tous trois 0, sans une ligne de sortie. Le crochet `commit-msg` ne lit que
+# ce code : n'importe quel message passait.
+
+@pytest.mark.parametrize("cas", ["absent", "sans_argument", "illisible"])
+def test_un_message_qu_on_ne_peut_pas_lire_arrete_l_audit(depot, tmp_path, cas):
+    d, motifs, _ = depot
+    if cas == "absent":
+        args = (str(tmp_path / "pas-la.txt"),)
+    elif cas == "sans_argument":
+        args = ()
+    else:
+        f = tmp_path / "interdit.txt"
+        f.write_text("motif-temoin-zeta\n")
+        f.chmod(0o000)
+        args = (str(f),)
+
+    r = _audit(d, motifs, "--message", *args)
+
+    assert r.returncode == 2, f"{cas} : contrôle non fait, annoncé comme un message sain"
+    assert r.stdout.strip() or r.stderr.strip(), f"{cas} : refus muet"
+
+
+def test_un_motif_dans_une_ligne_de_commentaire_bloque(depot, tmp_path):
+    """`git commit -m "#42 …"` garde la ligne dans l'historique — mesuré. L'audit
+    écartait toute ligne « # », donc celle-là aussi."""
+    d, motifs, _ = depot
+    message = tmp_path / "msg.txt"
+    message.write_text("#42 ce message porte motif-temoin-zeta\n")
+
+    assert _audit(d, motifs, "--message", str(message)).returncode == 1
+
+
+def test_ce_que_git_jette_apres_la_coupure_n_est_pas_examine(depot, tmp_path):
+    """En mode verbose, git ajoute le diff après `>8` et n'en garde rien : un motif
+    qui n'y est que là ne part pas dans l'historique, et ne doit pas bloquer."""
+    d, motifs, _ = depot
+    message = tmp_path / "msg.txt"
+    message.write_text(
+        "un message propre\n\n"
+        "# ------------------------ >8 ------------------------\n"
+        "motif-temoin-zeta dans le diff que git jettera\n"
+    )
+
+    assert _audit(d, motifs, "--message", str(message)).returncode == 0

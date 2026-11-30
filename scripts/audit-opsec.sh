@@ -271,15 +271,52 @@ suspecte() {
 # endroit qu'AUCUN outil ne scanne — et le seul où l'on écrit spontanément ce
 # qu'on vient de masquer. « retire le nom X de la démo » publie X pour de bon.
 if [ "$MODE" = "message" ]; then
-  [ -f "$MSGFILE" ] || exit 0
-  # Ignorer les lignes de commentaire que git ajoute lui-même.
-  CORPS=$(grep -v '^#' "$MSGFILE" 2>/dev/null || true)
+  # Un fichier qu'on ne peut pas lire n'est pas « un message sans motif » : c'est un
+  # contrôle qui n'a pas eu lieu. Le crochet `commit-msg` ne lit que ce code de sortie.
+  # Mesuré le 30/11/2026 : fichier absent, argument oublié, fichier illisible rendaient
+  # tous trois 0 — et sans une ligne de sortie, donc sans que personne puisse le voir.
+  if [ -z "$MSGFILE" ]; then
+    red "✗ --message attend le chemin du fichier de message."
+    exit 2
+  fi
+  if [ ! -f "$MSGFILE" ] || [ ! -r "$MSGFILE" ]; then
+    red "✗ Message illisible : $MSGFILE"
+    echo "  Le contrôle n'a pas eu lieu — ce n'est pas un message sans motif."
+    exit 2
+  fi
+  # Tout le fichier est examiné, sauf ce qui suit la coupure que git ajoute en mode
+  # verbose : au-delà, il ne garde rien. Les lignes `#` ne sont PAS écartées — c'était
+  # le trou : `git commit -m "#42 <motif>"` passait, et git garde cette ligne dans
+  # l'historique (mesuré le 30/11/2026, `git log` rend bien `#42 …`). Un motif trouvé
+  # dans une ligne de commentaire peut venir du bloc d'aide de git, qui nomme les
+  # fichiers et la branche : le refus le dit, pour qu'on sache où regarder.
+  CORPS=$(sed '/^# -\+ >8 -\+$/,$d' "$MSGFILE")
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    red "✗ La lecture du message a échoué (code $rc) : $MSGFILE"
+    exit 2
+  fi
   for m in "${MOTIFS[@]}"; do
     if cherche "$m" < <(printf '%s\n' "$CORPS"); then
       echo ""
       red "❌ COMMIT BLOQUÉ — le message contient « $m »."
       printf '%s' "$CORPS" | grep -i -e "$m" | head -3 | sed 's/^/     /'
       echo ""
+      # Le motif apparaît-il AILLEURS que dans une ligne de commentaire ? La question
+      # se pose ligne à ligne, par substitution de processus : un tube vers une
+      # recherche rouvre la course que le canari de forme interdit.
+      hors_commentaire=non
+      while IFS= read -r ligne; do
+        case "$ligne" in \#*) continue ;; esac
+        if cherche "$m" < <(printf '%s\n' "$ligne"); then hors_commentaire=oui; break; fi
+      done < <(printf '%s\n' "$CORPS")
+      if [ "$hors_commentaire" = non ]; then
+        echo "   Le motif n'apparaît que dans une ligne de commentaire. Si c'est le bloc"
+        echo "   d'aide de git, il vient d'un NOM DE FICHIER ou de la branche — à corriger"
+        echo "   là, pas dans le message. Une ligne « # » écrite à la main, elle, reste"
+        echo "   bel et bien dans l'historique."
+        echo ""
+      fi
       echo "   Décris ce que tu as FAIT, jamais ce que tu as RETIRÉ."
       echo "   Aucun outil ne scanne les messages de commit, et ils survivent"
       echo "   à toutes les corrections de contenu."
