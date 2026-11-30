@@ -323,6 +323,9 @@ if [ "$MODE" = "message" ]; then
       exit 1
     fi
   done
+  # Un succès muet ne se distingue pas d'un contrôle qui n'a pas eu lieu : c'était
+  # le quatrième cas du même piège, celui qui restait après les trois refus ci-dessus.
+  ok "message : ${#MOTIFS[@]} motifs examinés sur $(printf '%s\n' "$CORPS" | wc -l) ligne(s)"
   exit 0
 fi
 

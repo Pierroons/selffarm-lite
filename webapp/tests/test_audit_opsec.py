@@ -174,6 +174,17 @@ def test_un_message_vide_ne_declenche_rien(depot, tmp_path):
     assert _audit(d, motifs, "--message", str(message)).returncode == 0
 
 
+def test_un_message_accepte_dit_qu_il_a_ete_examine(depot, tmp_path):
+    """Un zéro muet ne se distingue pas d'un contrôle qui n'a pas eu lieu : le crochet
+    `commit-msg` ne lit que le code, mais l'humain qui commite ne lit que l'écran."""
+    d, motifs, _ = depot
+    message = tmp_path / "msg.txt"
+    message.write_text("fix(x): une correction sans aucun motif\n")
+    r = _audit(d, motifs, "--message", str(message))
+    assert r.returncode == 0
+    assert (r.stdout + r.stderr).strip(), "le succès est muet : rien ne prouve qu'il a lu"
+
+
 # ── Le mode `--message` : rendre 0 sans avoir lu ────────────────────────────
 # Mesuré le 30/11/2026 : le fichier absent, l'argument oublié et le fichier illisible
 # rendaient tous trois 0, sans une ligne de sortie. Le crochet `commit-msg` ne lit que
