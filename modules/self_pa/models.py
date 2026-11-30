@@ -97,7 +97,9 @@ class FactureRecue(BaseModel):
 
     numero: str = Field(default="", description="BT-1")
     date_facture: date | None = Field(default=None, description="BT-2")
-    type_code: str = Field(default="", description="UNTDID 1001 — 380 = facture")
+    type_code: str = Field(
+        default="", description="UNTDID 1001 — 380 = facture, 381 = avoir"
+    )
     devise: str = "EUR"
 
     emetteur: PartieFacture = Field(default_factory=PartieFacture)
@@ -110,6 +112,11 @@ class FactureRecue(BaseModel):
     total_tva: Decimal | None = Field(default=None, description="BT-110")
     total_ttc: Decimal | None = Field(default=None, description="BT-112")
     net_a_payer: Decimal | None = Field(default=None, description="BT-115")
+
+    facture_initiale: str = Field(
+        default="",
+        description="BT-25 — numéro de la facture que ce document rectifie",
+    )
 
     profil: str = Field(default="", description="URN du guideline (BT-24)")
     champs_absents: list[str] = Field(default_factory=list)
@@ -131,3 +138,22 @@ class FactureRecue(BaseModel):
         recherchée.
         """
         return f"{self.emetteur.siren}:{self.numero}"
+
+    @property
+    def est_avoir(self) -> bool:
+        """Vrai si le document diminue ce qui est dû, au lieu de l'augmenter.
+
+        Deux formes circulent, et les deux se rencontrent :
+
+        - le code de type 381 (UNTDID 1001) avec des montants **positifs** : la
+          forme de la norme, où le sens est porté par le code et par lui seul ;
+        - un document de type 380 aux montants négatifs, qu'émettent encore des
+          logiciels qui n'ont pas de gabarit d'avoir.
+
+        Le code l'emporte sur les montants : un 381 est un avoir même si ses
+        totaux sont positifs — c'est le cas le plus fréquent, et le lire sur le
+        signe du total mènerait à comptabiliser un avoir comme un achat.
+        """
+        if self.type_code.strip() == "381":
+            return True
+        return self.total_ttc is not None and self.total_ttc < 0

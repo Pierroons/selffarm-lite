@@ -15,6 +15,16 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 
 
+def _serie(est_avoir: bool) -> str:
+    """La série de numérotation du document : `AV` pour un avoir, `F` pour une facture.
+
+    Un seul endroit la décide, pour que le numéro annoncé par le formulaire soit pris
+    dans la série où l'émission l'inscrira — deux calculs séparés finiraient par
+    diverger, et le compteur ne se corrige pas après coup.
+    """
+    return "AV" if est_avoir else "F"
+
+
 def _demo_only():
     if not selffarm_env.est_demo():
         raise HTTPException(
@@ -313,6 +323,10 @@ def _hook_compta_vente(data: dict, pdf_bytes: bytes | None = None) -> tuple[int 
         Débit 411 Clients
         Crédit 701 Ventes produits finis (+ 44571 TVA collectée si applicable)
 
+    Pour un avoir émis, le même schéma retourné : la vente au débit, le client au
+    crédit. Les montants restent positifs — le sens d'une écriture est porté par le
+    couple débit/crédit, jamais par un signe.
+
     L'écriture est verrouillée immédiatement (locked=1) et signée par
     hash_pdf (SHA256 du PDF Factur-X émis). Conformité PAF CGI art. 289-VII.
 
@@ -369,14 +383,21 @@ def _hook_compta_vente(data: dict, pdf_bytes: bytes | None = None) -> tuple[int 
             ht = g["ht"]
             tva = g["tva"] if regime_slug != "franchise" else Decimal(0)
             ttc = (ht + tva).quantize(Decimal("0.01"))
-            libelle = f"Vente {compte} — {client_nom} ({nom_commercial})"
+            est_avoir = bool(data["facture"].get("est_avoir"))
+            initiale = data["facture"].get("facture_initiale", "")
+            if est_avoir:
+                libelle = f"Avoir {compte} — {client_nom} (sur facture {initiale})"
+                debit, credit = compte, "411"
+            else:
+                libelle = f"Vente {compte} — {client_nom} ({nom_commercial})"
+                debit, credit = "411", compte
             eid, created = compta_save_ecriture(
                 date_operation=date.today(),
                 journal="VEN",
                 numero_piece=numero,
                 libelle=libelle,
-                compte_debit="411",       # Clients
-                compte_credit=compte,     # 7011/7012/7013 selon la nature
+                compte_debit=debit,
+                compte_credit=credit,
                 montant_ttc=ttc,
                 montant_ht=ht,
                 montant_tva=tva,
@@ -389,6 +410,8 @@ def _hook_compta_vente(data: dict, pdf_bytes: bytes | None = None) -> tuple[int 
                     "facturx_profile": data["facture"]["facturx_profile"],
                     "compte_pcg": compte,
                     "client": client_nom,
+                    "type_code": data["facture"].get("type_code", "380"),
+                    "facture_initiale": initiale,
                 }),
             )
             if first_eid is None:
@@ -402,21 +425,24 @@ def _hook_compta_vente(data: dict, pdf_bytes: bytes | None = None) -> tuple[int 
 
 
 @router.get("/nouvelle", response_class=HTMLResponse)
-async def invoice_nouvelle_form(request: Request):
-    """Formulaire de saisie d'une nouvelle facture (V1).
+async def invoice_nouvelle_form(request: Request, avoir: int = 0):
+    """Formulaire de saisie d'une nouvelle facture (V1), ou d'un avoir (`?avoir=1`).
 
     Le numéro est calculé via le compteur séquentiel DB (peek seul, pas
     d'incrément à l'affichage — l'incrément se fait au POST /creer).
     """
     today = date.today()
+    est_avoir = bool(avoir)
+    prefixe = _serie(est_avoir)
     try:
         from self_agri_book.storage import peek_numero_facture
-        next_numero = peek_numero_facture(today.year, "F")
+        next_numero = peek_numero_facture(today.year, prefixe)
     except Exception:
-        next_numero = f"F-{today.year}-0001"
+        next_numero = f"{prefixe}-{today.year}-0001"
     return templates.TemplateResponse(
         request, "invoice/form.html",
         {
+            "avoir": est_avoir,
             "today": today.isoformat(),
             "echeance_default": (today + timedelta(days=30)).isoformat(),
             "regimes": REGIMES,
@@ -433,6 +459,24 @@ async def invoice_creer(request: Request):
     """Crée une facture depuis le formulaire utilisateur."""
 
     form = await request.form()
+
+    # --- AVOIR ? ---
+    # Un avoir emprunte TOUT le chemin de la facture : mêmes mentions, même gabarit,
+    # mêmes totaux. Seuls changent sa série de numérotation, le titre du document, le
+    # sens de son écriture — et l'exigence ci-dessous.
+    est_avoir = str(form.get("avoir", "") or "").strip().lower() in ("1", "on", "oui", "true")
+    facture_initiale = str(form.get("facture_initiale", "") or "").strip()[:60]
+    if est_avoir and not facture_initiale:
+        raise HTTPException(status_code=422, detail=(
+            "Un avoir doit porter le numéro de la facture qu'il rectifie. Sans cette "
+            "référence, le document n'est pas assimilé à une facture (CGI art. 289, I-5) "
+            "et son écriture ne dirait pas ce qu'elle annule."))
+    date_initiale = None
+    if est_avoir:
+        try:
+            date_initiale = date.fromisoformat(str(form.get("date_facture_initiale", "") or ""))
+        except ValueError:
+            date_initiale = None
 
     # --- VENDEUR (V1 : hardcodé, à terme stocké en config exploitation) ---
     vendeur = {
@@ -524,12 +568,14 @@ async def invoice_creer(request: Request):
 
     # Numéro séquentiel DB-driven : on IGNORE la valeur du form (confiance zéro
     # côté client). Le compteur garantit la non-corruption + la non-duplication.
-    # Conformité CGI art. 289-II : numérotation continue sans saut.
+    # Les avoirs tiennent leur propre série (`AV`), ce que la numérotation autorise
+    # quand l'activité le justifie : CGI, annexe II, art. 242 nonies A, I, 7°.
+    prefixe = _serie(est_avoir)
     try:
         from self_agri_book.storage import next_numero_facture
-        numero = next_numero_facture(today.year, "F")
+        numero = next_numero_facture(today.year, prefixe)
     except Exception:
-        numero = (form.get("numero", "") or f"F-{today.year}-{random.randint(1, 9999):04d}").strip()
+        numero = f"{prefixe}-{today.year}-{random.randint(1, 9999):04d}"
 
     profile = "BASIC" if regime_key == "franchise" else "EN16931"
 
@@ -541,6 +587,11 @@ async def invoice_creer(request: Request):
             "date_prestation_fr": today.strftime("%d/%m/%Y"),
             "date_echeance_fr": date_echeance.strftime("%d/%m/%Y"),
             "facturx_profile": profile,
+            # 381 = avoir, 380 = facture (UNTDID 1001), comme le lit `self_pa`.
+            "type_code": "381" if est_avoir else "380",
+            "est_avoir": est_avoir,
+            "facture_initiale": facture_initiale,
+            "date_initiale_fr": date_initiale.strftime("%d/%m/%Y") if date_initiale else "",
         },
         "regime": regime,
         "vendeur": vendeur,
@@ -566,6 +617,7 @@ async def invoice_creer(request: Request):
             "Content-Disposition": f'inline; filename="{filename}"',
             "X-Selfinvoice-Profile": profile,
             "X-Selfinvoice-Regime": regime_key,
+            "X-Selfinvoice-Type": "381" if est_avoir else "380",
             "X-Selfagribook-Ecriture-Id": str(ecriture_id) if ecriture_id else "",
             "X-Selfagribook-Ecriture-Created": "true" if ecriture_created else "false",
         },

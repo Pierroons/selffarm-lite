@@ -112,6 +112,49 @@ def _ventilation(donnees: dict) -> VentilationTva:
     )
 
 
+# Noms sous lesquels la référence de la facture rectifiée (BT-25) peut arriver.
+# ⚠️ Ils sont DÉRIVÉS du vocabulaire EN 16931 (groupe BG-3, « PRECEDING INVOICE
+# REFERENCE ») et de la façon dont le reste de cette charge nomme ses champs ; ils
+# n'ont PAS été confrontés à la documentation de la plateforme. Si aucun ne
+# correspond, la référence reste vide et l'avoir remonte à l'humain : l'imputation
+# refuse de proposer une écriture sans elle. Rien n'est deviné.
+CLES_FACTURE_INITIALE = (
+    "preceding_invoice_reference",
+    "preceding_invoice_number",
+    "invoice_referenced_document",
+)
+
+
+def _reference_initiale(charge: dict) -> str:
+    """Le numéro de la facture rectifiée, sous l'une des formes connues.
+
+    La valeur peut être une chaîne, un objet, ou une liste de l'un ou l'autre : un
+    avoir peut rectifier plusieurs factures. On rend la première référence lisible,
+    et `imputation` ne propose rien tant qu'il n'y en a pas.
+    """
+    def premiere(valeur) -> str:
+        if isinstance(valeur, str):
+            return valeur.strip()
+        if isinstance(valeur, dict):
+            for cle in CLES_FACTURE_INITIALE + ("number", "id"):
+                lu = premiere(valeur.get(cle))
+                if lu:
+                    return lu
+            return ""
+        if isinstance(valeur, list):
+            for element in valeur:
+                lu = premiere(element)
+                if lu:
+                    return lu
+        return ""
+
+    for cle in CLES_FACTURE_INITIALE:
+        lu = premiere(charge.get(cle))
+        if lu:
+            return lu
+    return ""
+
+
 def lire_en_invoice(charge: dict) -> FactureRecue:
     """`en_invoice` → `FactureRecue`.
 
@@ -146,6 +189,7 @@ def lire_en_invoice(charge: dict) -> FactureRecue:
         numero=numero,
         date_facture=date_facture,
         type_code=str(charge.get("type_code") or ""),
+        facture_initiale=_reference_initiale(charge),
         devise=charge.get("currency_code") or "EUR",
         profil=(charge.get("process_control") or {}).get("specification_identifier", ""),
         emetteur=emetteur,

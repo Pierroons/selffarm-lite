@@ -26,6 +26,8 @@ def facture_xml(
     montant_ttc: str = "1200.00",
     avec_lignes: bool = True,
     identifiant_legal: bool = True,
+    type_code: str = "380",
+    facture_initiale: str = "",
 ) -> bytes:
     """Un CII de fournisseur d'outillage, paramétrable pour chaque cas."""
     legal = (
@@ -65,7 +67,7 @@ def facture_xml(
         "</ram:GuidelineSpecifiedDocumentContextParameter>"
         "</rsm:ExchangedDocumentContext>"
         f"<rsm:ExchangedDocument><ram:ID>{numero}</ram:ID>"
-        "<ram:TypeCode>380</ram:TypeCode>"
+        f"<ram:TypeCode>{type_code}</ram:TypeCode>"
         '<ram:IssueDateTime><udt:DateTimeString format="102">20260903'
         "</udt:DateTimeString></ram:IssueDateTime>"
         "</rsm:ExchangedDocument>"
@@ -101,7 +103,14 @@ def facture_xml(
         f"<ram:GrandTotalAmount>{montant_ttc}</ram:GrandTotalAmount>"
         f"<ram:DuePayableAmount>{montant_ttc}</ram:DuePayableAmount>"
         "</ram:SpecifiedTradeSettlementHeaderMonetarySummation>"
-        "</ram:ApplicableHeaderTradeSettlement>"
+        + (
+            "<ram:InvoiceReferencedDocument>"
+            f"<ram:IssuerAssignedID>{facture_initiale}</ram:IssuerAssignedID>"
+            "</ram:InvoiceReferencedDocument>"
+            if facture_initiale
+            else ""
+        )
+        + "</ram:ApplicableHeaderTradeSettlement>"
         "</rsm:SupplyChainTradeTransaction>"
         "</rsm:CrossIndustryInvoice>"
     ).encode("utf-8")
@@ -271,3 +280,33 @@ def test_deux_factures_distinctes_ont_des_cles_distinctes():
     b = lire_cii(facture_xml(numero="FA-2026-0143"))
 
     assert a.cle_metier != b.cle_metier
+
+
+# ---------------- l'avoir ----------------
+
+def test_lit_le_code_de_type_dun_avoir():
+    f = lire_cii(facture_xml(type_code="381"))
+
+    assert f.type_code == "381"
+    assert f.est_avoir
+
+
+def test_lit_la_facture_rectifiee():
+    """BT-25, par son chemin de la norme."""
+    f = lire_cii(facture_xml(type_code="381", facture_initiale="FA-2026-0101"))
+
+    assert f.facture_initiale == "FA-2026-0101"
+
+
+def test_une_facture_ordinaire_na_pas_de_facture_rectifiee():
+    assert lire_cii(facture_xml()).facture_initiale == ""
+    assert not lire_cii(facture_xml()).est_avoir
+
+
+def test_un_avoir_sans_la_reference_se_lit_quand_meme():
+    """Le lecteur ne juge pas : il lit et dit ce qu'il n'a pas trouvé. C'est
+    l'imputation qui refuse de proposer une écriture sans la référence."""
+    f = lire_cii(facture_xml(type_code="381"))
+
+    assert f.est_avoir
+    assert f.facture_initiale == ""

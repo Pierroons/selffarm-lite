@@ -22,6 +22,11 @@ Deux poids, deux mesures, et c'est délibéré :
 
 La somme des lignes, elle, n'est jamais bloquante : une remise globale ou des
 frais de port créent un écart parfaitement normal entre BT-106 et BT-109.
+
+**Un avoir est traité, pas refusé** — mais seulement s'il dit quelle facture il
+rectifie. Son écriture est celle de l'achat retournée. Le contrôle arithmétique ne
+change pas : il vaut pour un document aux montants positifs portant le code 381
+comme pour un document de type 380 aux montants négatifs.
 """
 
 from __future__ import annotations
@@ -125,12 +130,20 @@ def controler(facture: FactureRecue) -> list[Anomalie]:
             Anomalie(code="ht_absent", message="Montant HT absent ou illisible.")
         )
 
-    if ttc is not None and ttc < 0:
+    # Un avoir n'est « assimilé à une facture » (CGI, art. 289, I-5, en vigueur
+    # depuis le 31/12/2023 — base LEGI au 14/11/2026) qu'à la condition de faire
+    # référence à la facture initiale « de façon spécifique et non équivoque ». Sans
+    # ce numéro, on ne sait pas ce que le document rectifie : l'écriture serait un
+    # crédit flottant, soldant un compte fournisseur sans qu'on puisse dire quelle
+    # facture elle annule. C'est l'écriture fausse qui ne se voit pas dans un bilan,
+    # donc elle ne se propose pas.
+    if facture.est_avoir and not facture.facture_initiale.strip():
         anomalies.append(
             Anomalie(
-                code="avoir_non_gere",
-                message="Total négatif : ce document est un avoir, que l'application ne sait pas "
-                        "encore passer en écriture. Il est à traiter hors de l'application.",
+                code="avoir_sans_reference",
+                message="Avoir sans référence à la facture qu'il rectifie : le numéro de la "
+                        "facture initiale est absent du document. À rapprocher à la main — "
+                        "sans lui, l'écriture ne dit pas ce qu'elle annule.",
             )
         )
 
@@ -224,6 +237,11 @@ def proposer(facture: FactureRecue, compte_charge: str) -> Imputation:
     Schéma d'achat : le compte de charge au débit, le fournisseur (401) au
     crédit, la TVA déductible portée par `montant_tva` — la forme employée par
     les écritures existantes (`webapp/routes/invoice.py`, `self_pos/services.py`).
+
+    **Un avoir prend ce schéma à l'envers** : le fournisseur au débit, la charge au
+    crédit. Le compte de charge reste celui que l'humain désigne — celui de la
+    facture d'origine, sans quoi l'avoir irait diminuer une autre charge que celle
+    qu'il rectifie.
     """
     anomalies = controler(facture)
     imputation = Imputation(anomalies=anomalies)
@@ -241,14 +259,39 @@ def proposer(facture: FactureRecue, compte_charge: str) -> Imputation:
     assert facture.total_ht is not None and facture.total_ttc is not None
     tva = facture.total_tva if facture.total_tva is not None else Decimal(0)
 
-    libelle = f"Achat {facture.emetteur.nom or facture.emetteur.siren} — {facture.numero}"
+    tiers = facture.emetteur.nom or facture.emetteur.siren
+
+    if facture.est_avoir:
+        # Les montants d'une écriture sont positifs : le sens est porté par le couple
+        # débit/crédit, jamais par un signe. Un avoir de type 381 arrive avec des
+        # totaux positifs — c'est la forme de la norme — et un 380 négatif arrive avec
+        # des totaux négatifs ; `abs` ramène les deux à la même écriture.
+        imputation.lignes.append(
+            LigneImputation(
+                compte_debit=COMPTE_FOURNISSEURS,
+                compte_credit=compte_charge,
+                montant_ht=abs(facture.total_ht),
+                montant_tva=abs(tva),
+                montant_ttc=abs(facture.total_ttc),
+                libelle=f"Avoir {tiers} — {facture.numero} "
+                        f"(sur facture {facture.facture_initiale})",
+                source_id=f"{facture.cle_metier}#{compte_charge}",
+            )
+        )
+        log.info(
+            "Avoir %s sur la facture %s : écriture proposée %s → %s pour %s",
+            facture.cle_metier, facture.facture_initiale,
+            COMPTE_FOURNISSEURS, compte_charge, abs(facture.total_ttc),
+        )
+        return imputation
+
     imputation.lignes.append(
         LigneImputation(
             compte_debit=compte_charge,
             montant_ht=facture.total_ht,
             montant_tva=tva,
             montant_ttc=facture.total_ttc,
-            libelle=libelle,
+            libelle=f"Achat {tiers} — {facture.numero}",
             source_id=f"{facture.cle_metier}#{compte_charge}",
         )
     )

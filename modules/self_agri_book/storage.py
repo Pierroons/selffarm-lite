@@ -513,9 +513,17 @@ def next_numero_facture(annee: int, prefix: str = "F") -> str:
     Atomique : SELECT + UPDATE en transaction SQLite (row-level lock).
     Ex: next_numero_facture(2026) → "F-2026-0001", puis "F-2026-0002", etc.
 
-    Conformité CGI art. 289-II : numérotation séquentielle continue, sans saut.
-    Le compteur ne décrémente jamais. Pour annuler une facture → émettre un avoir
-    avec préfixe distinct (ex: AV-2026-0001).
+    Le numéro est « unique, basé sur une séquence chronologique et continue », et la
+    numérotation « peut être établie dans ces conditions par séries distinctes lorsque
+    les conditions d'exercice de l'activité de l'assujetti le justifient » — CGI,
+    annexe II, art. 242 nonies A, I, 7° (en vigueur depuis le 01/01/2025 ; base LEGI au
+    14/11/2026). C'est ce texte, pris par renvoi du II de l'article 289 du CGI, qui
+    fixe les mentions : le II lui-même ne dit que « un décret en Conseil d'État fixe
+    les mentions obligatoires ».
+
+    Le compteur ne décrémente jamais, et chaque préfixe tient sa propre série : `F`
+    pour les factures, `AV` pour les avoirs. La série distincte est justifiée par la
+    nature du document, et l'usage en reste conforme à cette justification.
     """
     init_db()
     with _conn() as c:

@@ -2,13 +2,13 @@
 <html lang="fr">
 <head>
 <meta charset="UTF-8">
-<title>Facture {{ facture.numero }}</title>
+<title>{% if facture.est_avoir %}Avoir{% else %}Facture{% endif %} {{ facture.numero }}</title>
 <style>
   @page {
     size: A4;
     margin: 18mm 15mm 20mm 15mm;
     @bottom-center {
-      content: "Facture {{ facture.numero }} — page " counter(page) " / " counter(pages);
+      content: "{% if facture.est_avoir %}Avoir{% else %}Facture{% endif %} {{ facture.numero }} — page " counter(page) " / " counter(pages);
       font-family: "DejaVu Sans", sans-serif;
       font-size: 8pt;
       color: #888;
@@ -53,6 +53,7 @@
   .totals .label { color: #666; }
   .totals .value { font-family: "DejaVu Sans Mono", monospace; }
   .totals .row.total-ttc .label, .totals .row.total-ttc .value { color: white; }
+  .avoir-ref { margin-top: 3mm; font-size: 9.5pt; color: #111; }
   /* Bloc footer complet (totaux + mentions + paiement) doit rester insécable */
   .footer-block { page-break-inside: avoid; break-inside: avoid; }
   .footer-block::after { content: ""; display: block; clear: both; }
@@ -83,8 +84,13 @@
     <div class="brand-sub">{{ vendeur.activite }}</div>
   </div>
   <div class="meta">
-    <div class="doc-title">FACTURE</div>
+    <div class="doc-title">{% if facture.est_avoir %}AVOIR{% else %}FACTURE{% endif %}</div>
     <div class="doc-num">N° {{ facture.numero }}</div>
+    {% if facture.est_avoir %}
+    {# CGI art. 289, I-5 : la référence à la facture initiale doit être spécifique et
+       non équivoque — c'est elle qui fait assimiler ce document à une facture. #}
+    <div class="avoir-ref"><strong>Avoir sur la facture {{ facture.facture_initiale }}</strong>{% if facture.date_initiale_fr %} du {{ facture.date_initiale_fr }}{% endif %}</div>
+    {% endif %}
     <div><strong>Émission :</strong> {{ facture.date_emission_fr }}</div>
     <div><strong>Prestation :</strong> {{ facture.date_prestation_fr }}</div>
     <div><strong>Échéance :</strong> {{ facture.date_echeance_fr }}</div>
@@ -182,9 +188,13 @@
 {% endif %}
 
 <div class="payment">
+  {% if facture.est_avoir %}
+  <div class="payment-line"><strong>Cet avoir n'est pas à payer.</strong> Son montant se déduit du règlement de la facture {{ facture.facture_initiale }}, ou vous est remboursé s'il est déjà réglé.</div>
+  {% else %}
   <div class="payment-line"><strong>Mode de paiement :</strong> virement bancaire sous 30 jours (échéance {{ facture.date_echeance_fr }})</div>
+  {% endif %}
   <div class="payment-line"><strong>IBAN :</strong> FR76 0000 0000 0000 0000 0000 000 — <strong>BIC :</strong> XXXXXXXXXXX <em style="color:#888;font-size:8.5pt">(fictif — démo)</em></div>
-  <div class="payment-line"><strong>Référence à porter :</strong> {{ facture.numero }}</div>
+  {% if not facture.est_avoir %}<div class="payment-line"><strong>Référence à porter :</strong> {{ facture.numero }}</div>{% endif %}
 </div>
 </div><!-- /.footer-block -->
 
@@ -192,10 +202,10 @@
 <div style="page-break-inside: avoid; break-inside: avoid;">
 
 <div class="legal">
-  <strong>Pénalités de retard :</strong> en cas de retard de paiement, seront appliquées les pénalités
+  {% if not facture.est_avoir %}<strong>Pénalités de retard :</strong> en cas de retard de paiement, seront appliquées les pénalités
   au taux minimum légal (3 × taux d'intérêt légal) ainsi qu'une indemnité forfaitaire pour frais
   de recouvrement de 40 € (art. L.441-10 Code de commerce). <strong>Pas d'escompte pour paiement anticipé.</strong>
-  <br><br>
+  <br><br>{% endif %}
   <strong>Factur-X :</strong> document conforme au profil {{ facture.facturx_profile }} (norme européenne EN 16931,
   obligatoire en France à partir du 1<sup>er</sup> septembre 2026 pour la réception, 2027-2028 pour l'émission).
   <br>

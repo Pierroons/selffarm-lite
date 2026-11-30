@@ -70,6 +70,14 @@ lines[]              { identifier, invoiced_quantity, invoiced_quantity_code,
                        item_information }
 ```
 
+**Ce relevé ne porte aucune référence à une facture rectifiée** (BT-25) : il a été
+fait sur des factures de type 380, où ce champ n'a pas lieu d'être. Son absence ici
+ne dit donc pas qu'il n'existe pas. Pour lire un avoir, `en_invoice.py` essaie des
+noms **dérivés du vocabulaire EN 16931** (`preceding_invoice_reference` et deux
+voisins), non confirmés par la plateforme ; si aucun ne correspond, l'avoir remonte
+à l'humain au lieu d'être imputé. Le chemin CII, lui, est celui de la norme
+UN/CEFACT et ne pose pas cette question.
+
 **Les montants sont des chaînes** (`"1863.79"`), jamais des nombres JSON nus.
 C'est ce qui permet de les charger en `Decimal` sans passer par un `float` — un
 détail qui décide de l'exactitude au centime. Le SIREN se lit dans

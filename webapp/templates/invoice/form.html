@@ -1,33 +1,55 @@
 {% extends "base.html" %}
-{% block title %}Nouvelle facture — SelfInvoice{% endblock %}
+{% block title %}{% if avoir %}Nouvel avoir{% else %}Nouvelle facture{% endif %} — SelfInvoice{% endblock %}
 {% block content %}
 
 <!-- HEADER -->
 <div style="margin-bottom: 22px; display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
   <div>
     <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
-      <span style="font-size: 11px; color: var(--text-muted); letter-spacing: 0.6px; text-transform: uppercase; font-weight: 600;">SelfInvoice · Émission facture</span>
+      <span style="font-size: 11px; color: var(--text-muted); letter-spacing: 0.6px; text-transform: uppercase; font-weight: 600;">SelfInvoice · Émission {% if avoir %}avoir{% else %}facture{% endif %}</span>
     </div>
     <h1 style="font-size: 26px; font-weight: 600; color: var(--text-primary); letter-spacing: -0.02em; margin-bottom: 4px;">
-      Nouvelle <span style="color: var(--forest-500); font-style: italic; font-weight: 500;">facture</span>
+      {% if avoir %}Nouvel <span style="color: var(--forest-500); font-style: italic; font-weight: 500;">avoir</span>{% else %}Nouvelle <span style="color: var(--forest-500); font-style: italic; font-weight: 500;">facture</span>{% endif %}
     </h1>
     <p style="font-size: 12.5px; color: var(--text-secondary); max-width: 720px; line-height: 1.5;">
-      Saisie libre · génère un PDF Factur-X conforme + auto-écriture comptable (411 / 701) dans le hub.
+      {% if avoir %}Saisie libre · génère le PDF de l'avoir + l'écriture comptable retournée (701 / 411) dans le hub. Les montants se saisissent <strong>positifs</strong> : c'est le document qui dit qu'ils se déduisent.{% else %}Saisie libre · génère un PDF Factur-X conforme + auto-écriture comptable (411 / 701) dans le hub.{% endif %}
     </p>
   </div>
   <div style="display: flex; gap: 6px;">
+    {% if avoir %}<a href="/invoice/nouvelle" class="btn btn-ghost" style="font-size: 12px; padding: 6px 12px;">Facture</a>{% else %}<a href="/invoice/nouvelle?avoir=1" class="btn btn-ghost" style="font-size: 12px; padding: 6px 12px;">Émettre un avoir</a>{% endif %}
     <a href="/invoice" class="btn btn-ghost" style="font-size: 12px; padding: 6px 12px;">← Retour</a>
   </div>
 </div>
 
 <form action="/invoice/creer" method="post" target="_blank" style="display: flex; flex-direction: column; gap: 14px;">
 
+  {% if avoir %}
+  <input type="hidden" name="avoir" value="1">
+  <div class="card" style="padding: 16px; border-left: 3px solid var(--forest-500);">
+    <h2 style="font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">La facture rectifiée</h2>
+    <p style="font-size: 11.5px; color: var(--text-secondary); margin-bottom: 12px; line-height: 1.5;">
+      Un avoir doit désigner la facture qu'il corrige « de façon spécifique et non équivoque » : c'est à cette
+      condition qu'il vaut facture (CGI art. 289, I-5). Sans ce numéro, l'avoir n'est pas émis.
+    </p>
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+      <div>
+        <label style="display: block; font-size: 10.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; margin-bottom: 4px;">N° de la facture d'origine <span style="color: var(--forest-400);">· obligatoire</span></label>
+        <input type="text" name="facture_initiale" required maxlength="60" placeholder="F-2026-0042" style="width: 100%; font-family: monospace;">
+      </div>
+      <div>
+        <label style="display: block; font-size: 10.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; margin-bottom: 4px;">Sa date</label>
+        <input type="date" name="date_facture_initiale" style="width: 100%;">
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
   <!-- HEAD : numéro / date / régime -->
   <div class="card" style="padding: 16px;">
     <h2 style="font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 12px;">Identité & régime</h2>
     <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px;">
       <div>
-        <label style="display: block; font-size: 10.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; margin-bottom: 4px;">N° facture · <span style="color: var(--forest-400); font-size: 9.5px;">séquentiel auto · CGI art. 289-II</span></label>
+        <label style="display: block; font-size: 10.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; margin-bottom: 4px;">N° {% if avoir %}avoir{% else %}facture{% endif %} · <span style="color: var(--forest-400); font-size: 9.5px;">séquentiel auto · série{% if avoir %} distincte{% endif %} · CGI ann. II art. 242 nonies A, I-7°</span></label>
         <input type="text" name="numero" value="{{ next_numero }}" readonly style="width: 100%; font-family: monospace; opacity: 0.75; cursor: not-allowed; background: rgba(0,0,0,0.20);">
       </div>
       <div>
@@ -179,7 +201,7 @@
       → PDF Factur-X (PDF/A-3 + XML) ouvert dans un nouvel onglet<br>
       → Écriture comptable <code style="font-size: 10.5px;">411 / 701</code> auto-créée dans le hub
     </div>
-    <button type="submit" class="btn" style="font-size: 14px; padding: 10px 22px;">Générer la facture →</button>
+    <button type="submit" class="btn" style="font-size: 14px; padding: 10px 22px;">Générer {% if avoir %}l'avoir{% else %}la facture{% endif %} →</button>
   </div>
 </form>
 

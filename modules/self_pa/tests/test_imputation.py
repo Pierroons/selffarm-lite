@@ -24,11 +24,15 @@ def facture(
     date_facture=date(2026, 9, 3),
     ventilation=True,
     lignes=None,
+    type_code="",
+    facture_initiale="",
 ) -> FactureRecue:
     """Facture d'outillage cohérente par défaut ; chaque test casse un point."""
     return FactureRecue(
         numero=numero,
         date_facture=date_facture,
+        type_code=type_code,
+        facture_initiale=facture_initiale,
         emetteur=PartieFacture(nom="Outillage Pro Distribution", siren=siren),
         total_ht=Decimal(ht) if ht is not None else None,
         total_tva=Decimal(tva) if tva is not None else None,
@@ -200,14 +204,109 @@ def test_lignes_coherentes_navertissent_pas():
     assert controler(f) == []
 
 
-def test_un_total_negatif_est_dit_avoir_des_le_controle():
-    """Un avoir reçu n'est pas passé en écriture : mieux vaut le dire à l'analyse qu'échouer
-    à l'enregistrement, en laissant la facture « à traiter » sans explication."""
-    codes = {a.code for a in controler(facture(ht="-100.00", tva="-20.00", ttc="-120.00"))}
-    assert "avoir_non_gere" in codes
+# ---------------- l'avoir reçu ----------------
+
+def avoir(**kw) -> FactureRecue:
+    """Un avoir de la forme que la norme attend : code 381, montants POSITIFS."""
+    kw.setdefault("type_code", "381")
+    kw.setdefault("facture_initiale", "FA-2026-0101")
+    kw.setdefault("numero", "AV-2026-0007")
+    kw.setdefault("ht", "100.00")
+    kw.setdefault("tva", "20.00")
+    kw.setdefault("ttc", "120.00")
+    kw.setdefault("ventilation", False)
+    return facture(**kw)
 
 
-def test_un_total_nul_ou_positif_n_est_pas_un_avoir():
+def test_le_code_381_fait_lavoir_meme_avec_des_totaux_positifs():
+    """La forme de la norme : le sens est porté par le code de type, et par lui seul.
+    Le lire sur le signe du total comptabiliserait cet avoir comme un achat."""
+    f = avoir()
+
+    assert f.total_ttc > 0
+    assert f.est_avoir
+
+
+def test_un_total_negatif_fait_lavoir_sans_code_de_type():
+    """L'autre forme rencontrée : un document de type 380 aux montants négatifs."""
+    f = facture(ht="-100.00", tva="-20.00", ttc="-120.00", ventilation=False)
+
+    assert f.est_avoir
+
+
+def test_un_total_nul_ou_positif_sans_code_nest_pas_un_avoir():
     for ttc in ("0.00", "0.01"):
-        codes = {a.code for a in controler(facture(ht=ttc, tva="0.00", ttc=ttc))}
-        assert "avoir_non_gere" not in codes
+        assert not facture(ht=ttc, tva="0.00", ttc=ttc, ventilation=False).est_avoir
+
+
+def test_un_avoir_sans_reference_ne_se_propose_pas():
+    """CGI art. 289, I-5 : un document qui modifie une facture n'est assimilé à une
+    facture que s'il y fait référence de façon spécifique et non équivoque. Sans ce
+    numéro, l'écriture solderait un compte fournisseur sans dire quelle facture elle
+    annule."""
+    imp = proposer(avoir(facture_initiale=""), compte_charge="6063")
+
+    assert not imp.proposable
+    assert "avoir_sans_reference" in codes(imp.anomalies)
+    assert imp.lignes == []
+
+
+def test_un_avoir_reference_produit_lecriture_dachat_retournee():
+    imp = proposer(avoir(), compte_charge="6063")
+
+    assert imp.proposable
+    assert imp.journal == "ACH"
+    assert len(imp.lignes) == 1
+    ligne = imp.lignes[0]
+    assert ligne.compte_debit == "401"
+    assert ligne.compte_credit == "6063"
+    assert ligne.montant_ht == Decimal("100.00")
+    assert ligne.montant_tva == Decimal("20.00")
+    assert ligne.montant_ttc == Decimal("120.00")
+
+
+def test_lecriture_dun_avoir_negatif_porte_des_montants_positifs():
+    """Les deux formes d'avoir donnent la même écriture : un montant d'écriture est
+    positif, le sens vient du couple débit/crédit."""
+    imp = proposer(
+        facture(ht="-100.00", tva="-20.00", ttc="-120.00", ventilation=False,
+                facture_initiale="FA-2026-0101"),
+        compte_charge="6063",
+    )
+
+    assert imp.proposable
+    ligne = imp.lignes[0]
+    assert ligne.compte_debit == "401"
+    assert ligne.compte_credit == "6063"
+    assert ligne.montant_ht == Decimal("100.00")
+    assert ligne.montant_ttc == Decimal("120.00")
+
+
+def test_une_facture_dachat_garde_son_sens():
+    """Régression : l'avoir ne doit pas retourner l'écriture d'un achat ordinaire."""
+    ligne = proposer(facture(), compte_charge="6063").lignes[0]
+
+    assert (ligne.compte_debit, ligne.compte_credit) == ("6063", "401")
+
+
+def test_le_libelle_dun_avoir_nomme_la_facture_rectifiee():
+    ligne = proposer(avoir(), compte_charge="6063").lignes[0]
+
+    assert "Avoir" in ligne.libelle
+    assert "AV-2026-0007" in ligne.libelle
+    assert "FA-2026-0101" in ligne.libelle
+
+
+def test_le_controle_arithmetique_vaut_aussi_sur_un_avoir():
+    """BR-CO-15 ne regarde pas le signe : HT + TVA = TTC se vérifie sur un avoir
+    comme sur une facture, dans les deux formes."""
+    assert "totaux_incoherents" in codes(controler(avoir(ttc="130.00")))
+    assert "totaux_incoherents" in codes(
+        controler(facture(ht="-100.00", tva="-20.00", ttc="-130.00", ventilation=False))
+    )
+
+
+def test_un_avoir_ventile_garde_le_controle_par_taux():
+    f = avoir(ventilation=True)   # ventilation de la fabrique : 1000 HT, 200 de TVA
+
+    assert "ventilation_tva_incoherente" in codes(controler(f))

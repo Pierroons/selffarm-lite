@@ -253,6 +253,11 @@ def lire_cii(xml: bytes | str) -> FactureRecue:
         numero=numero,
         date_facture=date_facture,
         type_code=_texte(doc, "ram:TypeCode"),
+        # BT-25 — le numéro de la facture que ce document rectifie. Chemin de la
+        # norme UN/CEFACT, donc identique chez tous les émetteurs, comme les autres.
+        facture_initiale=_texte(
+            reglement, "ram:InvoiceReferencedDocument/ram:IssuerAssignedID"
+        ),
         devise=_texte(reglement, "ram:InvoiceCurrencyCode") or "EUR",
         profil=_texte(
             racine,

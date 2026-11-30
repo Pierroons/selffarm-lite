@@ -217,3 +217,46 @@ def test_les_deux_lecteurs_produisent_la_meme_cle_metier():
     assert par_json.total_ttc == par_xml.total_ttc
     assert par_json.date_facture == par_xml.date_facture
     assert par_json.emetteur.siren == par_xml.emetteur.siren
+
+
+# ---------------- l'avoir ----------------
+
+def test_lit_le_code_de_type_dun_avoir():
+    charge = en_invoice()
+    charge["type_code"] = "381"
+
+    assert lire_en_invoice(charge).est_avoir
+
+
+def test_lit_la_facture_rectifiee_sous_ses_formes_connues():
+    """La valeur peut arriver nue, emballée, ou en liste : un avoir peut rectifier
+    plusieurs factures. ⚠️ Les NOMS de ces clés sont dérivés d'EN 16931 et n'ont pas
+    été confrontés à la plateforme — ce banc fixe le comportement, pas le contrat."""
+    formes = (
+        "FA-2026-0101",
+        {"preceding_invoice_reference": "FA-2026-0101"},
+        [{"preceding_invoice_reference": "FA-2026-0101"}],
+        ["FA-2026-0101"],
+        {"number": "FA-2026-0101"},
+    )
+    for forme in formes:
+        charge = en_invoice()
+        charge["type_code"] = "381"
+        charge["preceding_invoice_reference"] = forme
+
+        assert lire_en_invoice(charge).facture_initiale == "FA-2026-0101", forme
+
+
+def test_une_reference_absente_ou_vide_ne_remplit_rien():
+    for forme in (None, "", "   ", [], {}, [{}], {"preceding_invoice_reference": ""}):
+        charge = en_invoice()
+        charge["preceding_invoice_reference"] = forme
+
+        assert lire_en_invoice(charge).facture_initiale == "", forme
+
+
+def test_une_facture_ordinaire_na_pas_de_facture_rectifiee():
+    f = lire_en_invoice(en_invoice())
+
+    assert f.facture_initiale == ""
+    assert not f.est_avoir
