@@ -1,7 +1,8 @@
 """La CSP interdit le JavaScript inline et les ressources d'un autre domaine :
 aucune page ne doit en dépendre. Les pages servies sont parcourues ; les
-templates et les scripts sont lus, ce qui couvre aussi les pages à paramètres
-que le parcours n'atteint pas."""
+templates et les scripts sont lus en plus, ce qui couvre les fragments qu'aucune
+adresse ne sert directement. Une page qui exige un paramètre reçoit le sien dans
+`PARAMETRES` : le parcours ne saute aucune page, sinon sa CSP n'est pas mesurée."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from webapp.main import CSP, CSP_CARTO, app
+from webapp.tests.conftest import SCENARIO_DEMO
 
 WEBAPP = Path(__file__).parent.parent
 TEMPLATES = sorted([*(WEBAPP / "templates").rglob("*.html"),
@@ -30,6 +32,16 @@ PAGES = sorted(p for p, ops in app.openapi()["paths"].items()
                .get("200", {}).get("content", {}))
 
 
+# Trois pages exigent un paramètre de requête : sans lui elles rendent 422, et le
+# parcours les sautait — leur CSP et leur JS inline n'étaient donc jamais mesurés sur
+# la page servie. Le slug est celui du seul scénario versionné, comme `test_routes.py`.
+PARAMETRES = {
+    "/dnja/calcul": {"example": SCENARIO_DEMO},
+    "/dnja/editor/load": {"slug": SCENARIO_DEMO},
+    "/dnja/compare/run": {"a": SCENARIO_DEMO, "b": SCENARIO_DEMO},
+}
+
+
 def _defauts(texte: str) -> list[str]:
     d = [f"script inline : {m.group(0)}" for m in SCRIPT_INLINE.finditer(texte)]
     d += [f"gestionnaire inline : {m.group(0)[:80]}" for m in GESTIONNAIRE.finditer(texte)]
@@ -43,9 +55,12 @@ def test_le_parcours_couvre_les_pages_de_l_app():
 
 @pytest.mark.parametrize("path", PAGES)
 def test_chaque_page_porte_la_csp_et_aucun_js_inline(client, path):
-    r = client.get(path)
-    if r.status_code != 200 or not r.headers["content-type"].startswith("text/html"):
-        pytest.skip(f"{path} : {r.status_code} {r.headers.get('content-type')}")
+    r = client.get(path, params=PARAMETRES.get(path))
+    # Aucun saut : une page que le parcours n'atteint pas est une page dont la CSP
+    # n'est pas mesurée, et le parcours le disait sous la forme d'un « sauté ».
+    assert r.status_code == 200, f"{path} : {r.status_code} — page non mesurée"
+    assert r.headers["content-type"].startswith("text/html"), (
+        f"{path} : {r.headers.get('content-type')} — page non mesurée")
     attendue = CSP_CARTO if path == "/parcelles/carto/embed" else CSP
     assert r.headers["content-security-policy"] == attendue
     assert _defauts(r.text) == []
