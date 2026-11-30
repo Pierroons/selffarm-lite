@@ -14,6 +14,36 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 
+# En démonstration, toute route est ouverte à l'anonyme — c'est ce que la démonstration
+# est. `GET /invoice/generer-demo` créait alors une écriture comptable VERROUILLÉE par
+# appel, en 0,22 s, sans déduplication possible puisque le numéro est séquentiel : une
+# boucle remplissait la base de pièces qu'on ne peut plus retirer. Au-delà de ce plafond,
+# la démonstration montre encore la facture et son PDF, mais n'écrit plus.
+# Mesuré par une relecture indépendante du lot 0.5.0, le 30/11/2026.
+ECRITURES_DEMO_MAX = 300
+
+
+def _plafond_demo_atteint() -> bool:
+    """Vrai s'il ne faut plus écrire en comptabilité sur cette instance de démonstration.
+
+    Si le compte n'est pas mesurable, on répond vrai : un contrôle qui n'a pas eu lieu
+    ne vaut pas une autorisation, et ne pas écrire ne coûte ici qu'une écriture de
+    démonstration."""
+    if not selffarm_env.est_demo():
+        return False
+    try:
+        from self_agri_book.storage import stats_globales
+        nb = stats_globales()["nb_ecritures"]
+    except Exception:
+        log.warning("Démonstration : plafond d'écritures non mesurable, aucune écriture",
+                    exc_info=True)
+        return True
+    if nb >= ECRITURES_DEMO_MAX:
+        log.info("Démonstration : %d écritures, plafond de %d atteint, aucune écriture",
+                 nb, ECRITURES_DEMO_MAX)
+        return True
+    return False
+
 
 def _serie(est_avoir: bool) -> str:
     """La série de numérotation du document : `AV` pour un avoir, `F` pour une facture.
@@ -336,6 +366,8 @@ def _hook_compta_vente(data: dict, pdf_bytes: bytes | None = None) -> tuple[int 
         - (None, False) si hub indisponible
     """
     if compta_save_ecriture is None:
+        return None, False
+    if _plafond_demo_atteint():
         return None, False
     try:
         import hashlib

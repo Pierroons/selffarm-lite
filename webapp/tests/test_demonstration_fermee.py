@@ -62,3 +62,72 @@ def _sonde(mode: str) -> list[str]:
 def test_la_description_des_routes_n_est_pas_servie_en_demonstration():
     assert _sonde("demo") == ["404", "404", "404"]
     assert _sonde("prod")[0] == "200" and _sonde("prod")[2] == "200"      # le témoin
+
+
+# ── Ce que la démonstration laisse écrire ───────────────────────────────────
+# Mesuré par une relecture indépendante du lot 0.5.0 : `GET /invoice/generer-demo`
+# créait une écriture comptable VERROUILLÉE par appel anonyme, sans déduplication
+# possible — une boucle remplissait la base de pièces qu'on ne peut plus retirer.
+
+FACTURE_DEMO = {
+    "client_nom": "Client",
+    "regime": "reel",
+    "ligne_0_nom": "Miel",
+    "ligne_0_qte": "1",
+    "ligne_0_pu_ht": "10",
+    "ligne_0_tva_pct": "5.5",
+}
+
+
+def test_en_demonstration_le_plafond_arrete_les_ecritures(client, monkeypatch):
+    """Au-delà du plafond, la facture est encore servie : c'est l'écriture qui s'arrête."""
+    import webapp.routes.invoice as inv
+
+    monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
+    monkeypatch.setattr(inv, "ECRITURES_DEMO_MAX", 0)
+    r = client.post("/invoice/creer", data=FACTURE_DEMO)
+
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/pdf"
+    assert r.headers["X-Selfagribook-Ecriture-Created"] == "false"
+    assert r.headers["X-Selfagribook-Ecriture-Id"] == ""
+
+
+def test_hors_demonstration_le_plafond_ne_s_applique_pas(client, monkeypatch):
+    """Le témoin : sur la machine de l'exploitant, aucune borne de démonstration."""
+    import webapp.routes.invoice as inv
+
+    monkeypatch.setattr(inv, "ECRITURES_DEMO_MAX", 0)
+    r = client.post("/invoice/creer", data=FACTURE_DEMO)
+
+    assert r.status_code == 200
+    assert r.headers["X-Selfagribook-Ecriture-Created"] == "true"
+
+
+def test_en_demonstration_sous_le_plafond_l_ecriture_est_faite(client, monkeypatch):
+    """Sans ce témoin, le plafond pourrait tout refuser et les deux autres passeraient."""
+    import webapp.routes.invoice as inv
+
+    monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
+    monkeypatch.setattr(inv, "ECRITURES_DEMO_MAX", 10**9)
+    r = client.post("/invoice/creer", data=FACTURE_DEMO)
+
+    assert r.headers["X-Selfagribook-Ecriture-Created"] == "true"
+
+
+def test_un_compte_non_mesurable_n_autorise_pas_l_ecriture(client, monkeypatch):
+    """Un contrôle qui n'a pas eu lieu ne vaut pas une autorisation — la leçon du mode
+    `--message` de l'audit OPSEC, appliquée ici."""
+    from self_agri_book import storage
+
+    import webapp.routes.invoice as inv
+
+    monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
+    monkeypatch.setattr(inv, "ECRITURES_DEMO_MAX", 10**9)
+    def tombe():
+        raise RuntimeError("base illisible")
+    monkeypatch.setattr(storage, "stats_globales", tombe)
+    r = client.post("/invoice/creer", data=FACTURE_DEMO)
+
+    assert r.status_code == 200
+    assert r.headers["X-Selfagribook-Ecriture-Created"] == "false"
