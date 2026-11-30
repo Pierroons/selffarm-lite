@@ -7,10 +7,31 @@ corps soit lu, de trois choses lues sur la requête elle-même :
 1. **sous quel nom** on l'appelle — une adresse, `localhost` ou un nom déclaré. Seul un
    nom peut pointer ailleurs que chez son propriétaire : c'est par là qu'une page d'un
    autre site se fait passer pour l'application ;
-2. **d'où vient une écriture** — de l'application elle-même, jamais d'un autre site ;
+2. **d'où vient une écriture** — de l'application elle-même, jamais d'un autre site.
+   Une « écriture » se lit ici sur la MÉTHODE : `GET`, `HEAD` et `OPTIONS` sont tenus
+   pour sans effet. C'est donc une règle sur le code autant que sur la requête — une
+   route qui change l'état doit être un `POST`, sinon elle sort de cette garantie sans
+   que la garde puisse le savoir. Deux routes y échappaient au lot 0.5.0 ;
 3. **qui parle** — la machine où elle tourne, ou quelqu'un d'autre.
 
-La décision est une fonction pure (`juger`), éprouvable sans lancer un gestionnaire.
+La décision est une fonction pure (`juger`), éprouvable sans lancer un gestionnaire :
+tout ce qu'elle lit lui est passé en argument.
+
+**Trois choses qu'elle ne peut pas tenir, et qu'il faut savoir** (relecture indépendante
+du 30/11/2026) :
+
+- **un relais posé sur la machine même, qui n'ajoute aucun en-tête** — `proxy_pass` nu,
+  tunnel SSH, service caché — rend la connexion indiscernable de celle du navigateur
+  local : tout visiteur devient « la machine ». Rien dans la requête ne permet de les
+  séparer. Qui met un frontal devant doit déclarer `SELFFARM_SITUATION=relais` ; la
+  garde journalise une alerte dès qu'un en-tête de relais arrive sans cette déclaration,
+  mais un frontal muet ne laisse aucune trace ;
+- **le plafond des corps est appliqué par l'application, pas par le serveur** : le
+  lecteur HTTP a déjà lu les octets en mémoire quand la garde rend 413. Borner en amont
+  demande un frontal ;
+- **en situation `relais`, l'origine d'une écriture est jugée sur le NOM déclaré seul** :
+  le port et le schéma sont ignorés, parce que le frontal réécrit l'un et l'autre. Un
+  autre service sur le même nom, à un autre port, est donc une origine valide.
 """
 
 from __future__ import annotations
@@ -38,6 +59,7 @@ class Verdict:
     motif: str = ""
     machine: bool = False     # la requête vient de la machine où tourne l'application
     reduite: bool = False     # elle ne reçoit que l'application du téléphone
+    relaye: bool = False      # un en-tête de relais était posé : un frontal est devant
 
 
 def _adresse(texte: str):
@@ -87,7 +109,8 @@ def _du_reseau_local(texte) -> bool:
 
 
 def juger(*, situation: str, noms: frozenset[str], methode: str, pair, serveur,
-          en_tetes: dict[bytes, bytes], conteneur: bool = False) -> Verdict:
+          en_tetes: dict[bytes, bytes], conteneur: bool = False,
+          demo: bool = False) -> Verdict:
     """Le verdict d'une requête. `pair` et `serveur` sont les adresses de la connexion,
     telles que le serveur les donne ; `en_tetes` porte les noms en minuscules."""
     # 1. le nom d'appel
@@ -103,11 +126,12 @@ def juger(*, situation: str, noms: frozenset[str], methode: str, pair, serveur,
     sur_place = (_boucle(pair) and _boucle(serveur)) or conteneur
     machine = situation != "relais" and sur_place and not relaye and hote[0] in HOTES_DE_LA_MACHINE
     if situation == "local" and not machine:
-        return Verdict(403, "cette installation ne sert que la machine où elle tourne")
+        return Verdict(403, "cette installation ne sert que la machine où elle tourne",
+                       relaye=relaye)
     if situation == "reseau" and not machine and not _du_reseau_local(pair):
         # `reseau` veut dire le réseau local : une redirection de port oubliée ou une
         # adresse publique de la machine n'ouvrent rien.
-        return Verdict(403, "cette installation ne sert que son réseau local")
+        return Verdict(403, "cette installation ne sert que son réseau local", relaye=relaye)
 
     # 3. d'où vient la requête
     site = en_tetes.get(b"sec-fetch-site", b"").decode("latin-1").lower()
@@ -115,16 +139,17 @@ def juger(*, situation: str, noms: frozenset[str], methode: str, pair, serveur,
         origine = en_tetes.get(b"origin")
         if origine is None:
             if site != "same-origin":
-                return Verdict(403, "écriture sans origine", machine)
+                return Verdict(403, "écriture sans origine", machine, relaye=relaye)
         elif not _meme_origine(origine.decode("latin-1"), brut, noms, situation):
-            return Verdict(403, "écriture venue d'un autre site", machine)
+            return Verdict(403, "écriture venue d'un autre site", machine, relaye=relaye)
     if site and site not in ("same-origin", "none"):
         navigation = (methode == "GET"
                       and en_tetes.get(b"sec-fetch-mode", b"").lower() == b"navigate"
                       and en_tetes.get(b"sec-fetch-dest", b"").lower() == b"document")
         if not navigation:
-            return Verdict(403, "requête émise par un autre site", machine)
-    return Verdict(200, machine=machine, reduite=not machine and (situation == "reseau" or not selffarm_env.est_demo()))
+            return Verdict(403, "requête émise par un autre site", machine, relaye=relaye)
+    return Verdict(200, machine=machine, relaye=relaye,
+                   reduite=not machine and (situation == "reseau" or not demo))
 
 
 def _meme_origine(origine: str, hote_brut: str, noms: frozenset[str], situation: str) -> bool:
@@ -144,10 +169,19 @@ class Garde:
     def __init__(self, app, telephone=None):
         self.app = app
         self.telephone = telephone      # l'application réduite ; sans elle, qui n'est pas la machine n'a rien
+        self._relais_signale = False    # l'alerte du frontal non déclaré ne se répète pas
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        if scope["type"] == "lifespan":
             await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            # L'application n'a aucune route WebSocket (`grep` du 30/11/2026). Une
+            # connexion d'un autre type traversait la garde sans jugement : si une telle
+            # route apparaît un jour, elle doit passer par ici, pas la contourner.
+            log.info("refus d'une connexion %s : la garde ne juge que HTTP", scope["type"])
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
             return
         en_tetes: dict[bytes, bytes] = {}
         doubles = False
@@ -157,9 +191,22 @@ class Garde:
             en_tetes.setdefault(nom, valeur)
         pair = (scope.get("client") or (None,))[0]
         serveur = (scope.get("server") or (None,))[0]
+        situation = selffarm_env.situation()
         verdict = Verdict(400, "en-tête répété") if doubles else juger(
-            situation=selffarm_env.situation(), noms=selffarm_env.noms(), methode=scope["method"],
-            pair=pair, serveur=serveur, en_tetes=en_tetes, conteneur=selffarm_env.conteneur())
+            situation=situation, noms=selffarm_env.noms(), methode=scope["method"],
+            pair=pair, serveur=serveur, en_tetes=en_tetes, conteneur=selffarm_env.conteneur(),
+            demo=selffarm_env.est_demo())
+        # Un frontal est devant, mais personne ne l'a déclaré : la garde tient alors sa
+        # connexion locale pour celle de la machine, et sert tout à ses visiteurs. On ne
+        # peut pas le refuser — un relais muet est indiscernable du navigateur local —,
+        # mais on le dit une fois, aussi fort que possible.
+        if verdict.relaye and situation != "relais" and not self._relais_signale:
+            self._relais_signale = True
+            log.warning(
+                "ATTENTION — une requête porte un en-tête de relais alors que la situation "
+                "declarée est %r. Si un frontal, un tunnel ou un service caché est devant "
+                "cette application, déclare SELFFARM_SITUATION=relais : sinon ses visiteurs "
+                "sont tenus pour la machine elle-même et reçoivent tout.", situation)
         if verdict.statut != 200:
             log.info("refus %s : %s (%s %s, pair %s)", verdict.statut, verdict.motif,
                      scope["method"], scope.get("path"), pair)

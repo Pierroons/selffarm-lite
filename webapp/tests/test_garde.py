@@ -21,10 +21,15 @@ ICI = "127.0.0.1:8001"
 NOMS = frozenset({"ferme.exemple.invalid"})
 
 
-def juge(situation="local", methode="GET", pair="127.0.0.1", serveur="127.0.0.1", hote=ICI, **en_tetes):
+def juge(situation="local", methode="GET", pair="127.0.0.1", serveur="127.0.0.1", hote=ICI,
+         conteneur=False, demo=False, **en_tetes):
+    """`juger` est pure : la démonstration et le conteneur lui sont PASSÉS, jamais lus
+    dans l'environnement. Un banc qui les posait par variable ne mesurait donc plus rien
+    le jour où la fonction a cessé de les lire."""
     brut = {b"host": hote.encode()} if hote is not None else {}
     brut.update({k.replace("_", "-").encode(): v.encode() for k, v in en_tetes.items()})
-    return garde.juger(situation=situation, noms=NOMS, methode=methode, pair=pair, serveur=serveur, en_tetes=brut)
+    return garde.juger(situation=situation, noms=NOMS, methode=methode, pair=pair, serveur=serveur,
+                       en_tetes=brut, conteneur=conteneur, demo=demo)
 
 
 # ── 1. le nom d'appel ─────────────────────────────────────────────────────────
@@ -88,11 +93,26 @@ def test_la_machine_recoit_l_application_entiere():
         assert v.machine and not v.reduite
 
 
-def test_en_relais_hors_demonstration_personne_ne_recoit_l_application_entiere(monkeypatch):
-    monkeypatch.setenv("SELFFARM_ENV", "prod")
-    assert juge("relais").reduite is True
-    monkeypatch.setenv("SELFFARM_ENV", "demo")
-    assert juge("relais").reduite is False          # la vitrine de la démonstration
+def test_en_relais_hors_demonstration_personne_ne_recoit_l_application_entiere():
+    assert juge("relais", demo=False).reduite is True
+    assert juge("relais", demo=True).reduite is False      # la vitrine de la démonstration
+
+
+def test_juger_ne_lit_rien_de_l_environnement():
+    """Sa docstring annonce une fonction pure. Elle lisait la démonstration dans
+    l'environnement (relecture indépendante du 30/11/2026) : un verdict changeait alors
+    sans qu'aucun argument ne change, et le banc qui posait la variable ne mesurait plus
+    rien le jour où elle a cessé de la lire."""
+    import os
+    from unittest.mock import patch
+
+    temoin = juge("relais", demo=True)
+    with patch.dict(os.environ, {"SELFFARM_ENV": "prod", "SELFFARM_SITUATION": "local",
+                                 "SELFFARM_NOMS": "autre.invalid", "SELFFARM_CONTENEUR": "1"}):
+        assert juge("relais", demo=True) == temoin
+    with patch.dict(os.environ, {"SELFFARM_ENV": "demo", "SELFFARM_CONTENEUR": "1"}):
+        assert juge("local", demo=False) == juge("local", demo=False)
+        assert juge("relais", demo=False).reduite is True
 
 
 def test_une_adresse_v4_ecrite_en_v6_est_jugee_comme_la_v4():
@@ -315,3 +335,68 @@ def test_l_image_sert_son_pc_par_localhost_et_rien_a_qui_l_appelle_autrement(mon
     assert reseau.get("/compta").status_code == 403
     monkeypatch.setenv("SELFFARM_CONTENEUR", "")
     assert pc.get("/compta").status_code == 403
+
+
+# ── L'intergiciel : ce qui ne passe pas par le jugement ─────────────────────
+
+def _scope(type_: str = "websocket") -> dict:
+    return {"type": type_, "method": "GET", "path": "/", "headers": [(b"host", ICI.encode())],
+            "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8001)}
+
+
+async def _joue(scope: dict, porte=None):
+    """Rend (ce que l'application a reçu, ce qui a été envoyé au client). `porte` permet
+    de rejouer DEUX requêtes à travers la MÊME garde — ce que fait un vrai serveur, et
+    ce dont dépend tout ce qui ne doit arriver qu'une fois."""
+    recus, envoyes = [], []
+
+    async def app(s, receive, send):
+        recus.append(s)
+
+    async def send(message):
+        envoyes.append(message)
+
+    await (porte or garde.Garde(app))(scope, None, send)
+    return recus, envoyes
+
+
+def test_une_connexion_qui_n_est_pas_http_ne_traverse_pas_la_garde():
+    """Elle passait directement à l'application, sans aucun jugement : l'application
+    n'a pas de route WebSocket, mais la porte était ouverte (relecture du 30/11/2026)."""
+    import asyncio
+
+    recus, envoyes = asyncio.run(_joue(_scope("websocket")))
+
+    assert recus == [], "la connexion a atteint l'application sans être jugée"
+    assert envoyes and envoyes[0]["type"] == "websocket.close"
+
+
+def test_le_cycle_de_vie_de_l_application_passe_toujours():
+    """Le témoin : `lifespan` DOIT traverser, sinon l'application ne démarre pas."""
+    import asyncio
+
+    recus, _ = asyncio.run(_joue({"type": "lifespan"}))
+
+    assert len(recus) == 1
+
+
+def test_un_frontal_non_declare_est_signale_une_fois(caplog):
+    """On ne peut pas refuser un relais muet — il est indiscernable du navigateur local.
+    On le dit, dès qu'un en-tête de relais arrive sans la déclaration qui va avec."""
+    import asyncio
+    import logging
+
+    scope = _scope("http")
+    scope["headers"] = [(b"host", ICI.encode()), (b"x-forwarded-for", b"203.0.113.7")]
+
+    async def app(s, receive, send):
+        pass
+
+    porte = garde.Garde(app)
+    with caplog.at_level(logging.WARNING, logger="webapp.garde"):
+        asyncio.run(_joue(scope, porte))
+        asyncio.run(_joue(scope, porte))
+
+    alertes = [r for r in caplog.records if "ATTENTION" in r.getMessage()]
+    assert len(alertes) == 1, f"{len(alertes)} alerte(s) : attendu une seule"
+    assert "relais" in alertes[0].getMessage()
