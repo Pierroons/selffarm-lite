@@ -129,3 +129,24 @@ def test_la_demo_publique_refuse_la_restauration(client, ancien_pc, monkeypatch)
 
 def test_la_restauration_poussee_par_le_reseau_n_existe_plus(client):
     assert client.post("/api/pos/backup/restore-push", content=b"x").status_code in (404, 405)
+
+
+def test_le_controle_de_sante_ne_lance_aucune_sauvegarde(client, monkeypatch):
+    """Il lançait un rattrapage quand une cible était en alerte. La garde tient tout GET
+    pour sans effet : une balise `<img>` d'un site tiers déclenchait une vraie
+    sauvegarde (relecture indépendante du lot 0.5.0, 30/11/2026)."""
+    import self_backup
+
+    appels = []
+    monkeypatch.setattr(self_backup, "retry_missed_backups",
+                        lambda *a, **k: appels.append(k) or {})
+    # L'état le plus favorable au défaut : tout en alerte, donc le rattrapage aurait eu
+    # lieu. Un faux moins fidèle rendrait ce banc vert à vide.
+    monkeypatch.setattr(self_backup, "backup_health",
+                        lambda *a, **k: {"alert": True, "messages": ["disque absent"],
+                                         "external": {"alert": True}, "sftp": {"alert": True}})
+
+    r = client.get("/backup/health")
+
+    assert r.status_code == 200
+    assert appels == [], "le contrôle de santé a lancé une sauvegarde"

@@ -87,8 +87,16 @@ def test_un_export_bien_forme_est_importe(client):
     ("http://127.0.0.1:8001//site-tiers.invalid", "/"), ("", "/"), ("javascript:alert(1)", "/"),
 ])
 def test_le_changement_de_vue_ne_redirige_que_dans_l_application(client, referer, attendu):
-    r = client.get("/parametres/vue/full", headers={"Referer": referer}, follow_redirects=False)
+    r = client.post("/parametres/vue/full", headers={"Referer": referer}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == attendu
+
+
+def test_le_changement_de_vue_ne_se_fait_plus_par_un_lien_suivi(client):
+    """La bascule persiste le mode : en GET, la garde la tenait pour sans effet et
+    n'exigeait aucune origine — un lien depuis un autre site changeait le réglage."""
+    r = client.get("/parametres/vue/full", follow_redirects=False)
+
+    assert r.status_code == 405, r.text[:120]
 
 
 @pytest.mark.parametrize("vente", [{"total_ttc": None}, {"total_ttc": [1]}, {"lignes": 3, "total_ttc": 1},

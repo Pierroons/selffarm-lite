@@ -111,17 +111,21 @@ async def backup_index(request: Request):
 
 @router.get("/health")
 async def backup_health_json():
-    """État des sauvegardes (JSON) pour le bandeau live. Si une cible est en alerte,
-    tente un rattrapage immédiat du DD (s'il est revenu) → le bandeau se résout vite."""
+    """État des sauvegardes (JSON) pour le bandeau live. Il LIT, et rien d'autre.
+
+    Il lançait un rattrapage de la sauvegarde externe quand une cible était en alerte,
+    pour que le bandeau se résolve vite. Mais la garde tient toute requête GET pour
+    sans effet et n'exige donc aucune origine : une balise `<img>` sur un site tiers,
+    ouverte dans le navigateur de la machine, suffisait à déclencher une vraie
+    sauvegarde (relecture indépendante du lot 0.5.0, 30/11/2026).
+
+    Le rattrapage n'est pas perdu : il reste au passage de la tâche planifiée
+    (`self_backup`), et l'utilisateur garde `POST /backup/externe` et
+    `POST /backup/distant/maintenant` pour l'exiger lui-même. Le bandeau se résout au
+    passage suivant au lieu de l'instant."""
     _block_in_demo()
-    from self_backup import backup_health, retry_missed_backups
+    from self_backup import backup_health
     h = backup_health()
-    if h["alert"] and h["external"]["alert"]:
-        try:
-            retry_missed_backups(version=__version__, targets=("external",))
-        except Exception:  # best-effort, mais jamais silencieux
-            log.warning("Retry de sauvegarde externe échoué", exc_info=True)
-        h = backup_health()
     return JSONResponse({
         "alert": h["alert"],
         "messages": h["messages"],

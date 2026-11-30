@@ -1,6 +1,6 @@
 """
 Routes du système de modules :
-- GET  /parametres/vue/{mode}              → bascule view_mode (mine|full)
+- POST /parametres/vue/{mode}              → bascule view_mode (mine|full)
 - GET  /parametres/modules                  → écran de gestion (toggles on/off)
 - POST /parametres/modules/{id}/activer     → active un module
 - POST /parametres/modules/{id}/desactiver  → désactive (UI uniquement, données conservées)
@@ -28,7 +28,11 @@ TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
-@router.get("/parametres/vue/{mode}")
+# La bascule PERSISTE le mode choisi : ce n'est pas une lecture. En GET, la garde la
+# tenait pour sans effet et n'exigeait aucune origine — un lien suivi depuis un autre
+# site changeait le réglage (relecture indépendante du lot 0.5.0, 30/11/2026). Aucun
+# gabarit ni script du dépôt ne l'appelait : le passage en POST ne casse aucun appel.
+@router.post("/parametres/vue/{mode}")
 async def set_view(mode: str, request: Request):
     if mode in cat.VALID_VIEW_MODES:
         state.set_view_mode(mode)
