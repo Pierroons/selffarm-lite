@@ -1,0 +1,84 @@
+"""SelfFarm n'a pas de mot de passe : l'utilisateur doit lire cette limite AVANT d'ouvrir
+l'application au réseau, dans chacun des trois textes qui mènent à ce geste.
+
+Ces phrases ont déjà disparu une fois, emportées par un remplacement de section qui ne les
+visait pas. Les mots attendus sont écrits ici, jamais lus depuis les fichiers contrôlés : un
+banc qui dérive son attente de sa cible reste vert quand la cible se vide."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+RACINE = Path(__file__).resolve().parents[2]
+
+# Le texte lu juste avant le marché, celui du lecteur qui installe, et le dernier
+# affiché avant que le port s'ouvre.
+MODE_MARCHE = RACINE / "webapp" / "templates" / "pos" / "mode_marche.html"
+INSTALL_DOCKER = RACINE / "INSTALL-DOCKER.md"
+SERVE_LAN = RACINE / "serve-lan.sh"
+
+# Les lieux de l'avertissement : un wifi qui n'est pas le tien.
+LIEUX = ("marché", "coopérative", "gîte", "café")
+
+
+def _lit(p: Path) -> str:
+    assert p.is_file(), f"{p.relative_to(RACINE)} a disparu : ce banc ne contrôle plus rien"
+    return p.read_text(encoding="utf-8")
+
+
+def _bloc_d_alerte() -> str:
+    """Le seul bloc d'alerte de la page du marché. Les mots de l'avertissement se trouvent
+    aussi dans la carte d'astuces : les chercher dans la page entière ne prouverait rien."""
+    blocs = re.findall(r'<div class="warn"[^>]*>(.*?)</div>', _lit(MODE_MARCHE), re.DOTALL)
+    assert len(blocs) == 1, f"{len(blocs)} bloc(s) d'alerte dans mode_marche.html, attendu 1"
+    return blocs[0]
+
+
+@pytest.mark.parametrize("cible", [MODE_MARCHE, INSTALL_DOCKER], ids=lambda p: p.name)
+def test_le_texte_nomme_les_lieux_du_wifi_qui_n_est_pas_le_tien(cible):
+    texte = _bloc_d_alerte() if cible == MODE_MARCHE else _lit(cible)
+    manquants = [lieu for lieu in LIEUX if lieu not in texte]
+    assert not manquants, f"{cible.name} ne nomme plus : {', '.join(manquants)}"
+
+
+@pytest.mark.parametrize("cible", [MODE_MARCHE, INSTALL_DOCKER, SERVE_LAN], ids=lambda p: p.name)
+def test_le_texte_dit_l_absence_de_mot_de_passe(cible):
+    texte = _bloc_d_alerte() if cible == MODE_MARCHE else _lit(cible)
+    assert "mot de passe" in texte, f"{cible.name} n'avertit plus qu'il n'y a pas de mot de passe"
+    # Dire « pas de mot de passe » sans dire ce que cela coûte n'avertit de rien.
+    assert re.search(r"lit et modifie ta compta", texte), \
+        f"{cible.name} ne dit plus ce que peut un appareil du réseau"
+
+
+def test_le_texte_du_marche_donne_l_issue_sans_wifi_du_lieu():
+    """Un « jamais » sans solution se contourne : la page porte les deux réseaux à soi."""
+    alerte = _bloc_d_alerte()
+    assert "partage 4G" in alerte and "hotspot" in alerte, \
+        "le bloc d'alerte ne propose plus le partage 4G ni le hotspot"
+    assert "WiFi du lieu" in alerte, "le bloc d'alerte ne nomme plus le WiFi du lieu"
+
+
+def test_le_texte_du_marche_ne_dit_plus_que_le_reseau_est_indifferent():
+    assert "peu importe lequel" not in _lit(MODE_MARCHE), \
+        "mode_marche.html dit à nouveau que le réseau est indifférent"
+
+
+def test_install_docker_dit_qu_ufw_ne_referme_pas_un_port_publie():
+    """Le dépôt livre `install-ufw.sh` : sans cette phrase, le lecteur croit son port fermé."""
+    texte = _lit(INSTALL_DOCKER)
+    assert "ne compte pas sur le pare-feu" in texte, \
+        "INSTALL-DOCKER.md ne dit plus de ne pas compter sur le pare-feu"
+    # Sans la raison, le lecteur n'a pas de quoi juger son propre cas.
+    assert "avant celles d'ufw" in texte, \
+        "INSTALL-DOCKER.md ne dit plus POURQUOI : Docker écrit ses règles avant celles d'ufw"
+
+
+def test_serve_lan_affiche_l_avertissement_a_l_ecran():
+    """Dans un script, une phrase en commentaire n'est lue par personne : elle doit être
+    dans un `echo`."""
+    lignes = [l for l in _lit(SERVE_LAN).splitlines()
+              if l.startswith("echo") and "mot de passe" in l]
+    assert lignes, "serve-lan.sh ne montre plus l'avertissement : il n'est qu'en commentaire"

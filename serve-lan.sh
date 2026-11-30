@@ -8,7 +8,8 @@
 # - SELFFARM_DATA_DIR=.selffarm-perso → BDD compta + parcelles + POS
 # - SELFFARM_AIDES_CACHE=.selffarm-perso/aides → cache catalogue aides
 #
-# uvicorn écoute sur 0.0.0.0:8003 pour que le téléphone joigne sa caisse. La situation `reseau`\n# est déclarée : ce PC garde tout, le réseau local ne reçoit que la caisse du téléphone.
+# uvicorn écoute sur 0.0.0.0:8003 pour que le téléphone joigne sa caisse. La situation `reseau`
+# est déclarée : ce PC garde tout, le réseau local ne reçoit que la caisse du téléphone.
 
 set -e
 
@@ -69,6 +70,9 @@ echo "  📍 PC local       : http://127.0.0.1:$PORT"
 echo "  📱 Mobile LAN     : http://$LAN_IP:$PORT"
 echo "  📱 PWA SelfPOS    : http://$LAN_IP:$PORT/pos/mobile"
 echo "  💾 BDD            : $DATA_DIR/compta.db"
+echo ""
+echo "  ⚠  Pas de mot de passe : tout appareil de ce réseau lit et modifie ta compta."
+echo "     Au marché, utilise le partage 4G du tel ou le hotspot du PC, jamais le WiFi du lieu."
 echo ""
 echo "  Ctrl+C pour arrêter."
 echo "═══════════════════════════════════════════════════════════════"
