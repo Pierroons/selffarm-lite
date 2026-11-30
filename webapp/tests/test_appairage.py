@@ -252,3 +252,129 @@ const masquee = b64uVersOctets({devices.masquer(cle, masque)!r}), masque = b64uV
 console.log(cle);"""
     r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30, check=True)
     assert r.stdout.strip() == base64.urlsafe_b64encode(cle).decode()
+
+
+# ── Le registre sous la concurrence ─────────────────────────────────────────
+# `save_devices` réécrit le registre ENTIER : sans verrou, une révocation faite pendant
+# qu'une autre requête tenait le registre en mémoire était annulée (mesuré par une
+# relecture indépendante du lot 0.5.0). Et son fichier temporaire portait un nom fixe,
+# que deux écritures simultanées se prenaient l'une à l'autre.
+#
+# Ces bancs partent de VRAIS processus — des fils d'exécution partageraient le verrou du
+# même processus et ne mesureraient rien — et par `spawn`, pas `fork` : Python avertit
+# qu'un `fork` depuis un processus à plusieurs fils peut bloquer l'enfant. Le dossier du
+# registre passe donc par l'environnement, que `spawn` transmet, et non par un
+# `monkeypatch` que l'enfant n'hériterait pas.
+
+
+def _barriere(dossier, n: int, nom: str) -> None:
+    """Chaque processus annonce qu'il est prêt, puis attend les autres.
+
+    Sans elle, `spawn` démarre les enfants l'un après l'autre — chacun met environ une
+    demi-seconde — et leurs fenêtres ne se chevauchent JAMAIS : les bancs passaient au
+    vert même sans le verrou, c'est-à-dire à vide (mesuré le 30/11/2026, 0 rouge sur 5
+    essais avec le verrou retiré). La barrière rend la course certaine au lieu de la
+    laisser au hasard du démarrage."""
+    import os
+    import time
+
+    salle = Path(dossier) / f".barriere-{nom}"
+    salle.mkdir(parents=True, exist_ok=True)
+    (salle / str(os.getpid())).touch()
+    limite = time.monotonic() + 30
+    while len(list(salle.iterdir())) < n and time.monotonic() < limite:
+        time.sleep(0.002)
+
+
+def _course(cible, travaux: list) -> list:
+    import multiprocessing as mp
+
+    with mp.get_context("spawn").Pool(len(travaux)) as piscine:
+        return piscine.map(cible, travaux)
+
+
+def _inscrit(i: int):
+    import sys
+    sys.path.insert(0, str(RACINE / "modules"))
+    from self_pos.devices import _data_dir, inscrire_appareil
+    _barriere(_data_dir(), 8, "inscrit")
+    try:
+        return inscrire_appareil("s" * 43, nom=f"tel-{i}")
+    except Exception as e:
+        return f"ERREUR {type(e).__name__}"
+
+
+def _passage_ou_revocation(travail: tuple):
+    """Marque son passage, sauf un, qui révoque pendant que les autres écrivent."""
+    import sys
+    sys.path.insert(0, str(RACINE / "modules"))
+    import self_pos.devices as dev
+
+    i, appareil, en_tete = travail
+    _barriere(dev._data_dir(), 12, "passage")
+    if i == 6:
+        return ("revoque", dev.revoquer_appareil(appareil))
+    return ("passage", dev.appareil_confirme(en_tete))
+
+
+def _ecrit_directement(i: int):
+    """Frappe `save_devices` SANS passer par le verrou : c'est une fonction publique, et
+    sa promesse — « d'un seul geste » — doit tenir seule. Sans ce banc, le verrou
+    masquerait le nom du temporaire et plus personne ne tiendrait cette propriété."""
+    import sys
+    sys.path.insert(0, str(RACINE / "modules"))
+    from self_pos.devices import _data_dir, save_devices
+    _barriere(_data_dir(), 12, "direct")
+    try:
+        save_devices({f"appareil-{i}": {"empreinte": "x" * 64, "confirme": False}})
+        return "ok"
+    except Exception as e:
+        return f"ERREUR {type(e).__name__}"
+
+
+@pytest.fixture
+def registre_isole(tmp_path, monkeypatch):
+    """Un dossier de registre à ce test seul, lisible des processus enfants."""
+    monkeypatch.setenv("SELFFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("SELFFARM_COMPTA_DB", raising=False)
+    import self_pos.devices as dev
+    assert dev._data_dir() == tmp_path, "le dossier du registre n'est pas isolé"
+    return tmp_path
+
+
+def test_huit_inscriptions_simultanees_sont_toutes_la(registre_isole):
+    import self_pos.devices as dev
+
+    rendus = _course(_inscrit, list(range(8)))
+
+    assert not [r for r in rendus if str(r).startswith("ERREUR")], rendus
+    assert len(set(rendus)) == 8
+    assert len(dev.load_devices()) == 8, "des inscriptions ont été écrasées"
+
+
+def test_une_revocation_pendant_une_marque_de_passage_tient(registre_isole):
+    """Le cas exact : la marque de passage relisait le registre, puis le réécrivait en
+    entier. Une révocation faite dans cette fenêtre revenait en arrière — l'appareil
+    revenait confirmé, et reconnu."""
+    import self_pos.devices as dev
+
+    secret = "s" * 43
+    appareil = dev.inscrire_appareil(secret, nom="tel")
+    dev.confirmer_appareil(appareil)
+
+    _course(_passage_ou_revocation,
+            [(i, appareil, f"{appareil}.{secret}") for i in range(12)])
+
+    assert appareil not in dev.load_devices(), "la révocation a été défaite"
+
+
+def test_douze_ecritures_directes_simultanees_n_echouent_pas(registre_isole):
+    import json
+
+    rendus = _course(_ecrit_directement, list(range(12)))
+
+    assert not [r for r in rendus if r != "ok"], rendus
+    ecrit = json.loads((registre_isole / "pos_devices.json").read_text())
+    assert len(ecrit) == 1 and next(iter(ecrit)).startswith("appareil-")
+    assert not list(registre_isole.glob(".pos_devices-*.tmp")), "un temporaire est resté"
+

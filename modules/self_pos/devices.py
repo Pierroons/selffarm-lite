@@ -21,11 +21,14 @@ réseau du téléphone (il réécrit la page en transit).
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import json
 import os
 import secrets
+import tempfile
 import time
 import uuid
 from datetime import UTC, datetime
@@ -95,14 +98,55 @@ def load_devices() -> dict:
 
 
 def save_devices(d: dict) -> None:
-    """Écrit le registre d'un seul geste, lisible de son seul propriétaire."""
+    """Écrit le registre d'un seul geste, lisible de son seul propriétaire.
+
+    Le nom du fichier temporaire est TIRÉ AU SORT : il était fixe, et deux écritures
+    simultanées se le prenaient l'une à l'autre — l'une renommait le fichier que l'autre
+    tenait encore ouvert, qui échouait alors sur un fichier disparu (mesuré à 8 processus
+    par une relecture indépendante : trois erreurs non rattrapées, deux écritures perdues
+    sur cinq). Deux processus n'arrivent qu'avec plusieurs ouvriers ou deux instances,
+    mais rien n'empêche cela et le prix d'un nom unique est nul.
+
+    ⚠️ Cette fonction écrit le registre ENTIER. Toute modification faite entre la lecture
+    de `d` et cet appel est donc écrasée. Pour modifier, passer par `registre_modifie()`,
+    qui tient le verrou du début de la lecture à la fin de l'écriture."""
     p = _devices_path()
-    tmp = p.with_suffix(".json.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(d, f, indent=2, ensure_ascii=False)
-    tmp.replace(p)
+    fd, nom = tempfile.mkstemp(dir=str(p.parent), prefix=".pos_devices-", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=2, ensure_ascii=False)
+        os.replace(nom, p)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(nom)
+        raise
+
+
+@contextlib.contextmanager
+def registre_modifie():
+    """Le registre, lu et réécrit sous un verrou exclusif.
+
+    `save_devices` réécrit tout : sans verrou, une révocation faite pendant qu'une autre
+    requête tenait le registre en mémoire était simplement annulée — l'appareil revenait,
+    confirmé, et son masque oublié ressuscitait (mesuré par une relecture indépendante du
+    lot 0.5.0, de façon déterministe). Le verrou porte sur un fichier à côté du registre,
+    jamais sur le registre lui-même, pour que le renommage atomique reste possible.
+
+        with registre_modifie() as d:
+            d[appareil]["confirme"] = True
+
+    Rien n'est écrit si le corps lève."""
+    p = _devices_path()
+    verrou = p.parent / ".pos_devices.lock"
+    fd = os.open(verrou, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        d = load_devices()
+        yield d
+        save_devices(d)
+    finally:
+        os.close(fd)
 
 
 def _empreinte(secret: str) -> str:
@@ -114,37 +158,34 @@ def inscrire_appareil(secret, nom="", masque: bytes = b"") -> str:
     trop court ou si le registre est plein."""
     if not isinstance(secret, str) or len(secret) < SECRET_MIN or len(secret) > 200:
         raise ValueError("secret d'appareil invalide")
-    d = load_devices()
-    if len(d) >= APPAREILS_MAX:
-        raise ValueError(f"déjà {APPAREILS_MAX} appareils : révoques-en un sur le PC")
     appareil = uuid.uuid4().hex
-    d[appareil] = {
-        "paired_at": datetime.now(UTC).isoformat(),
-        "label": (nom if isinstance(nom, str) and nom.strip() else "Téléphone").strip()[:60],
-        "last_seen": None,
-        "empreinte": _empreinte(secret),
-        "confirme": False,
-        # Gardé le temps de la confirmation seulement, pour masquer la clé à ce moment-là.
-        "masque": _b64(masque),
-    }
-    save_devices(d)
+    with registre_modifie() as d:
+        if len(d) >= APPAREILS_MAX:
+            raise ValueError(f"déjà {APPAREILS_MAX} appareils : révoques-en un sur le PC")
+        d[appareil] = {
+            "paired_at": datetime.now(UTC).isoformat(),
+            "label": (nom if isinstance(nom, str) and nom.strip() else "Téléphone").strip()[:60],
+            "last_seen": None,
+            "empreinte": _empreinte(secret),
+            "confirme": False,
+            # Gardé le temps de la confirmation seulement, pour masquer la clé alors.
+            "masque": _b64(masque),
+        }
     return appareil
 
 
 def confirmer_appareil(appareil: str) -> bool:
-    d = load_devices()
-    if appareil not in d or not d[appareil].get("empreinte"):
-        return False
-    d[appareil]["confirme"] = True
-    save_devices(d)
+    with registre_modifie() as d:
+        if appareil not in d or not d[appareil].get("empreinte"):
+            return False
+        d[appareil]["confirme"] = True
     return True
 
 
 def revoquer_appareil(appareil: str) -> bool:
-    d = load_devices()
-    if d.pop(appareil, None) is None:
-        return False
-    save_devices(d)
+    with registre_modifie() as d:
+        if d.pop(appareil, None) is None:
+            return False
     return True
 
 
@@ -175,10 +216,11 @@ def appareil_confirme(en_tete) -> str | None:
     vu = fiche.get("last_seen")
     maintenant = datetime.now(UTC)
     if not vu or (maintenant - datetime.fromisoformat(vu)).total_seconds() >= 60:
-        d = load_devices()
-        if appareil in d:
-            d[appareil]["last_seen"] = maintenant.isoformat()
-            save_devices(d)
+        # Sous le verrou, et l'appareil relu : une révocation survenue entre-temps doit
+        # tenir. Sans cela, cette simple marque de passage la défaisait.
+        with registre_modifie() as d:
+            if appareil in d:
+                d[appareil]["last_seen"] = maintenant.isoformat()
     return appareil
 
 
@@ -192,9 +234,9 @@ def cle_masquee(appareil: str, cle: bytes) -> str | None:
 
 
 def oublier_masque(appareil: str) -> None:
-    d = load_devices()
-    if appareil in d and d[appareil].pop("masque", None) is not None:
-        save_devices(d)
+    with registre_modifie() as d:
+        if appareil in d:
+            d[appareil].pop("masque", None)
 
 
 def a_reappairer() -> int:
