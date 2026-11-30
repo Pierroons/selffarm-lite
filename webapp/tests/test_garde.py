@@ -4,6 +4,7 @@ sur l'application entière pour montrer qu'elle est bien devant tout le reste.""
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import subprocess
 import sys
@@ -400,3 +401,69 @@ def test_un_frontal_non_declare_est_signale_une_fois(caplog):
     alertes = [r for r in caplog.records if "ATTENTION" in r.getMessage()]
     assert len(alertes) == 1, f"{len(alertes)} alerte(s) : attendu une seule"
     assert "relais" in alertes[0].getMessage()
+
+
+# ── Les plages locales, éprouvées une à une ────────────────────────────────
+# Aucun banc n'employait un pair du réseau local en IPv4 : retirer `192.168.0.0/16` de
+# `RESEAUX_LOCAUX` laissait toute la suite verte (mesuré par les deux visions d'une
+# relecture indépendante, 30/11/2026). La cause est le garde-fou OPSEC du dépôt, qui
+# refuse une adresse privée écrite en clair — à juste titre.
+#
+# Les plages sont donc RÉÉCRITES ici, et les adresses dérivées d'elles. C'est une
+# duplication voulue : une première écriture de ce banc les lisait dans `RESEAUX_LOCAUX`,
+# et retirer une plage retirait du même coup le cas qui l'éprouvait — le banc restait
+# vert, exactement comme le TTL comparé à sa propre constante. Un banc affirme, il ne
+# reflète pas. Seule l'adresse complète est interdite au dépôt, pas la plage.
+PLAGES_ATTENDUES = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                    "169.254.0.0/16", "fc00::/7", "fe80::/10")
+VOISINS = [(p, str(next(ipaddress.ip_network(p).hosts()))) for p in PLAGES_ATTENDUES]
+
+
+def test_les_plages_locales_sont_celles_qu_on_attend():
+    """Ni plus — une plage de trop ouvrirait le réseau —, ni moins : en retirer une
+    casserait le téléphone du paysan en silence."""
+    assert [str(r) for r in garde.RESEAUX_LOCAUX] == list(PLAGES_ATTENDUES)
+
+
+@pytest.mark.parametrize("plage, voisin", VOISINS, ids=[p for p, _ in VOISINS])
+def test_un_voisin_de_chaque_plage_locale_recoit_la_caisse_en_reseau(plage, voisin):
+    """En `reseau`, le téléphone du paysan doit passer — c'est le seul cas qui compte.
+    Rétrécir les plages le casserait en silence."""
+    v = juge("reseau", pair=voisin, serveur=voisin)
+
+    assert v.statut == 200, f"{plage} : un voisin est refusé, le téléphone ne passerait pas"
+    assert not v.machine and v.reduite
+
+
+@pytest.mark.parametrize("plage, voisin", VOISINS, ids=[p for p, _ in VOISINS])
+def test_un_voisin_de_chaque_plage_locale_est_refuse_en_local(plage, voisin):
+    v = juge("local", pair=voisin, serveur=voisin)
+
+    assert v.statut == 403, f"{plage} : un voisin passe alors que rien n'est déclaré"
+
+
+def test_une_adresse_publique_n_est_jamais_un_voisin():
+    """Le témoin des deux bancs ci-dessus : sans lui, une plage élargie à tout l'espace
+    d'adressage les laisserait verts."""
+    assert juge("reseau", pair="198.51.100.7", serveur="198.51.100.7").statut == 403
+
+
+def test_la_declaration_de_conteneur_ne_vaut_qu_en_situation_locale():
+    """Avec `reseau`, elle faisait de tout voisin appelant sous un nom local « la
+    machine » : l'application entière, sans aucune erreur de publication de port. Aucun
+    lanceur ne pose les deux variables, mais `serve-lan.sh` héritait d'un
+    `SELFFARM_CONTENEUR` exporté dans le shell appelant."""
+    _, voisin = VOISINS[2]          # une plage privée, dérivée comme ci-dessus
+
+    # Le cas qui ouvrait tout.
+    v = juge("reseau", pair=voisin, serveur=voisin, conteneur=True)
+    assert not v.machine, "un voisin est tenu pour la machine"
+    assert v.reduite, "un voisin reçoit l'application entière"
+
+    # Le témoin : en `local`, la déclaration garde tout son sens — c'est elle qui fait
+    # marcher l'image, où le pair est la passerelle et jamais la boucle locale.
+    v = juge("local", pair=voisin, serveur=voisin, conteneur=True)
+    assert v.machine and not v.reduite
+
+    # Et sans la déclaration, le conteneur ne sert personne.
+    assert juge("local", pair=voisin, serveur=voisin).statut == 403

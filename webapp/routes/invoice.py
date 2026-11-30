@@ -15,11 +15,21 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 
 # En démonstration, toute route est ouverte à l'anonyme — c'est ce que la démonstration
-# est. `GET /invoice/generer-demo` créait alors une écriture comptable VERROUILLÉE par
-# appel, en 0,22 s, sans déduplication possible puisque le numéro est séquentiel : une
-# boucle remplissait la base de pièces qu'on ne peut plus retirer. Au-delà de ce plafond,
-# la démonstration montre encore la facture et son PDF, mais n'écrit plus.
-# Mesuré par une relecture indépendante du lot 0.5.0, le 30/11/2026.
+# est. `GET /invoice/generer-demo` crée une écriture comptable par appel : 30 requêtes
+# rendent 29 écritures de plus, 0,27 s en médiane chacune (mesuré au renvoi croisé du
+# 30/11/2026 ; défaut ANTÉRIEUR à ce lot, `invoice.py` étant identique avant et après).
+#
+# Ce que ce plafond empêche, exactement : **le blocage de la boucle d'événements**.
+# Pendant une rafale, le `/healthz` d'un autre visiteur passe de 58 ms à 0,85 s en
+# médiane — c'est le vrai coût, et il se paie sur tous les autres visiteurs.
+#
+# Deux choses qu'une première écriture de ce commentaire affirmait à tort : les écritures
+# ne sont pas indélébiles (`POST /compta/reset-demo`, ouvert au même anonyme, purge tout,
+# mesuré 32 → 0), et une déduplication existe — elle porte sur un numéro tiré dans
+# 1…9999, donc elle est faible, pas absente.
+#
+# Au-delà du plafond, la démonstration montre encore la facture et son PDF, mais n'écrit
+# plus.
 ECRITURES_DEMO_MAX = 300
 
 

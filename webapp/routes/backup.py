@@ -114,10 +114,15 @@ async def backup_health_json():
     """État des sauvegardes (JSON) pour le bandeau live. Il LIT, et rien d'autre.
 
     Il lançait un rattrapage de la sauvegarde externe quand une cible était en alerte,
-    pour que le bandeau se résolve vite. Mais la garde tient toute requête GET pour
-    sans effet et n'exige donc aucune origine : une balise `<img>` sur un site tiers,
-    ouverte dans le navigateur de la machine, suffisait à déclencher une vraie
-    sauvegarde (relecture indépendante du lot 0.5.0, 30/11/2026).
+    pour que le bandeau se résolve vite. Or la garde tient toute requête GET pour sans
+    effet et n'exige donc aucune origine.
+
+    Portée exacte, remesurée au renvoi croisé du 30/11/2026 : une balise `<img>` d'un
+    autre site ne suffit plus — la garde refuse une sous-ressource venue d'ailleurs, et
+    la sonde rend 403 sans archive après le lot, 200 avec archive avant lui. Restent le
+    LIEN SUIVI, que la garde laisse passer parce qu'une navigation doit passer, et tout
+    client qui ne pose aucun en-tête `Sec-Fetch-*`. Le rattrapage n'était par ailleurs
+    borné qu'à une archive par état d'alerte, et seulement si un disque est mémorisé.
 
     Le rattrapage n'est pas perdu : il reste au passage de la tâche planifiée
     (`self_backup`), et l'utilisateur garde `POST /backup/externe` et

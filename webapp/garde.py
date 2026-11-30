@@ -129,7 +129,14 @@ def juger(*, situation: str, noms: frozenset[str], methode: str, pair, serveur,
     relaye = any(e in en_tetes for e in EN_TETES_DE_RELAIS)
     # Dans un conteneur déclaré, la connexion ne dit rien : seul le nom d'appel reste (voir
     # `selffarm_env.conteneur`, et ce que cette déclaration ne peut pas vérifier).
-    sur_place = (_boucle(pair) and _boucle(serveur)) or conteneur
+    #
+    # Cette déclaration n'est honorée QU'EN situation `local`, celle que l'image pose.
+    # Ailleurs, elle composait un piège : avec `reseau`, tout voisin qui appelle sous un
+    # nom local devenait « la machine » et recevait l'application entière. Aucun lanceur
+    # ne pose les deux variables — mais `serve-lan.sh` HÉRITE d'un `SELFFARM_CONTENEUR`
+    # exporté dans le shell qui l'appelle (mesuré au renvoi croisé du 30/11/2026), et une
+    # composition à la main suffisait. La paire n'existe plus.
+    sur_place = (_boucle(pair) and _boucle(serveur)) or (conteneur and situation == "local")
     machine = situation != "relais" and sur_place and not relaye and hote[0] in HOTES_DE_LA_MACHINE
     if situation == "local" and not machine:
         return Verdict(403, "cette installation ne sert que la machine où elle tourne",

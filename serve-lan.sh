@@ -81,6 +81,7 @@ exec env \
   SELFFARM_AIDES_CACHE="$DATA_DIR/aides" \
   SELFFARM_HOST=0.0.0.0 \
   SELFFARM_SITUATION=reseau \
+  SELFFARM_CONTENEUR= \
   .venv/bin/uvicorn webapp.main:app \
     --host 0.0.0.0 \
     --no-proxy-headers \
