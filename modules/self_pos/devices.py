@@ -15,8 +15,17 @@ Ce que l'appairage garantit, et à qui il résiste :
 - **rien n'est rendu avant une confirmation sur la machine** : qui photographie le QR et
   le joue avant le téléphone attendu apparaît à l'écran, et se refuse d'un clic.
 
-Sans HTTPS, tout cela écarte le curieux et le site piégé ; pas celui qui AGIT sur le
-réseau du téléphone (il réécrit la page en transit).
+Ce que cela ne protège pas, et qu'il faut savoir : **le secret d'appareil voyage en clair
+à chaque requête**, dans l'en-tête `X-SelfFarm-Appareil`. Sans HTTPS, qui ÉCOUTE le réseau du
+téléphone le lit, et peut alors agir à sa place — déposer un marché, forcer un réappairage.
+Il n'obtient pas la clé du coffre : elle ne voyage que masquée, et le masque est dans le
+fragment du QR, qu'aucune requête ne porte. Celui qui AGIT sur le réseau (il réécrit la page
+en transit) n'est pas écarté non plus.
+
+Ces deux limites tiennent au seul fait que le réseau local est servi en clair. `crypto.subtle`,
+qui permettrait au téléphone de prouver sa possession sans montrer son secret, n'est exposé
+qu'en contexte sécurisé — donc jamais sur une adresse du réseau local en `http://`. La réponse
+est un certificat signé par une autorité approuvée sur le téléphone, pas un palliatif ici.
 """
 from __future__ import annotations
 
@@ -36,6 +45,8 @@ from pathlib import Path
 
 PAIR_TTL_S = 120.0
 APPAREILS_MAX = 10
+# Confirmer est un geste humain sur le PC : il peut demander d'aller le chercher, pas une heure.
+DELAI_CONFIRMATION_S = 3600.0
 SECRET_MIN = 32          # caractères du secret d'appareil, en base64 pour URL
 TAILLE_CLE = 32          # octets de la clé du coffre, donc du masque
 
@@ -153,6 +164,29 @@ def _empreinte(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
+def purger_avortes(d: dict) -> list[str]:
+    """Retire les appairages jamais confirmés et abandonnés depuis plus d'une heure.
+
+    Chaque QR scanné sans suite occupait une place pour toujours : dix tentatives manquées,
+    ou dix forcées par qui écoute le réseau, et le plafond refusait le vrai téléphone jusqu'à
+    une révocation à la main. Rien de confirmé n'est touché, et une fiche dont la date est
+    illisible est gardée : on ne supprime pas ce qu'on ne sait pas lire."""
+    limite = datetime.now(UTC).timestamp() - DELAI_CONFIRMATION_S
+    morts = []
+    for appareil, fiche in d.items():
+        if not isinstance(fiche, dict) or fiche.get("confirme"):
+            continue
+        try:
+            pose = datetime.fromisoformat(fiche["paired_at"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if pose < limite:
+            morts.append(appareil)
+    for appareil in morts:
+        del d[appareil]
+    return morts
+
+
 def inscrire_appareil(secret, nom="", masque: bytes = b"") -> str:
     """Inscrit un appareil EN ATTENTE de confirmation. Lève ValueError si le secret est
     trop court ou si le registre est plein."""
@@ -160,6 +194,7 @@ def inscrire_appareil(secret, nom="", masque: bytes = b"") -> str:
         raise ValueError("secret d'appareil invalide")
     appareil = uuid.uuid4().hex
     with registre_modifie() as d:
+        purger_avortes(d)
         if len(d) >= APPAREILS_MAX:
             raise ValueError(f"déjà {APPAREILS_MAX} appareils : révoques-en un sur le PC")
         d[appareil] = {

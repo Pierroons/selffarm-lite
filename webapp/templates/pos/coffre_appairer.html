@@ -9,6 +9,20 @@
   </p>
 </div>
 
+{% if reseau %}
+<div class="card" style="padding:14px; margin-bottom:14px; border:1px solid var(--warm-amber);">
+  <strong style="color:var(--warm-amber);">⚠ Ce que l'appairage protège, et ce qu'il ne protège pas.</strong>
+  <span style="font-size:12px; color:var(--text-secondary); line-height:1.55;">
+    La clé de tes sauvegardes ne traverse le réseau que <strong style="color:var(--text-primary);">masquée</strong>, et le masque
+    est dans le QR, que seul ton téléphone a vu : qui écoute le réseau ne l'obtient pas, et ne peut donc pas lire tes
+    sauvegardes. En revanche le téléphone s'identifie par un secret qui circule <strong style="color:var(--text-primary);">en
+    clair</strong>, parce que le réseau local n'est pas chiffré. Qui l'écoute peut agir à la place du téléphone : déposer un
+    marché, ou t'obliger à rescanner un QR.
+    <br>Donc appaire et sers sur un réseau à toi — jamais sur le WiFi d'un marché, d'une coopérative ou d'un café.
+  </span>
+</div>
+{% endif %}
+
 {% if a_reappairer %}
 <div class="card" style="padding:14px; margin-bottom:14px; border:1px solid var(--warm-amber);">
   <strong style="color:var(--warm-amber);">⚠ {{ a_reappairer }} téléphone(s) à ré-appairer.</strong>

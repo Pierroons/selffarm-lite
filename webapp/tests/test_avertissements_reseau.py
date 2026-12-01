@@ -82,3 +82,33 @@ def test_serve_lan_affiche_l_avertissement_a_l_ecran():
     lignes = [l for l in _lit(SERVE_LAN).splitlines()
               if l.startswith("echo") and "mot de passe" in l]
     assert lignes, "serve-lan.sh ne montre plus l'avertissement : il n'est qu'en commentaire"
+
+
+# ── La page d'appairage : ce que le mécanisme ne protège pas ────────────────
+# Le secret d'appareil voyage en clair dans l'en-tête, à chaque requête. L'exploitant doit
+# le lire sur la page où il ouvre son coffre, pas seulement dans une docstring.
+
+PAGE_APPAIRAGE = "/pos/coffre/appairer"
+
+
+def _page(client, monkeypatch, situation: str) -> str:
+    import selffarm_env
+    monkeypatch.setattr(selffarm_env, "situation", lambda: situation)
+    r = client.get(PAGE_APPAIRAGE)
+    assert r.status_code == 200, r.text[:120]
+    return r.text
+
+
+def test_la_page_d_appairage_dit_que_le_secret_circule_en_clair(client, monkeypatch):
+    page = _page(client, monkeypatch, "reseau")
+    for attendu in ("en\n    clair", "agir à la place du téléphone", "ne peut donc pas lire tes"):
+        assert attendu in page, f"la page n'affirme plus : {attendu!r}"
+    manquants = [lieu for lieu in LIEUX[:2] + ("café",) if lieu not in page]
+    assert not manquants, f"la page ne nomme plus : {', '.join(manquants)}"
+
+
+def test_hors_reseau_la_page_n_affiche_pas_une_limite_qui_ne_s_applique_pas(client, monkeypatch):
+    """Le témoin : sans lui, un encadré affiché partout passerait le test précédent."""
+    page = _page(client, monkeypatch, "local")
+    assert "agir à la place du téléphone" not in page
+    assert "ne sert que cette machine" in page, "la page ne dit plus qu'un téléphone ne peut pas la joindre"

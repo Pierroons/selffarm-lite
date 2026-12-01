@@ -378,3 +378,77 @@ def test_douze_ecritures_directes_simultanees_n_echouent_pas(registre_isole):
     assert len(ecrit) == 1 and next(iter(ecrit)).startswith("appareil-")
     assert not list(registre_isole.glob(".pos_devices-*.tmp")), "un temporaire est resté"
 
+
+
+# ── Les appairages avortés n'occupent plus une place pour toujours ──────────
+# Mesuré le 01/12/2026 : un écouteur du réseau qui a lu le secret d'appareil peut forcer le
+# vrai téléphone à rescanner un QR. Le réappairage marche (vérifié : 200, clé rendue), mais
+# chaque tour consommait une place définitive — dix tours et le plafond refusait tout.
+
+def _vieillir(appareil: str, secondes: float) -> None:
+    """Recule la date de présentation d'un appareil, sans toucher au reste du registre."""
+    from datetime import UTC, datetime, timedelta
+    with devices.registre_modifie() as d:
+        quand = datetime.now(UTC) - timedelta(seconds=secondes)
+        d[appareil]["paired_at"] = quand.isoformat()
+
+
+def test_un_appairage_jamais_confirme_libere_sa_place(telephone, client):
+    appareils = [_presente(telephone, secret=f"secret-abandonne-{k:02d}-" + "y" * 24)[0]
+                 for k in range(devices.APPAREILS_MAX)]
+    for a in appareils:
+        _vieillir(a, devices.DELAI_CONFIRMATION_S + 60)
+
+    appareil, _, r = _presente(telephone, secret=SECRET)
+
+    assert r.status_code == 200, "le plafond refuse encore alors que rien n'était confirmé"
+    registre = devices.load_devices()
+    assert list(registre) == [appareil], f"{len(registre)} fiche(s) au registre, attendu 1"
+
+
+def test_un_appareil_confirme_n_est_jamais_purge(telephone, client):
+    """Le témoin de la purge : elle ne doit toucher que ce qui n'a jamais abouti."""
+    appareil, _, _ = _presente(telephone)
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+    _vieillir(appareil, devices.DELAI_CONFIRMATION_S * 100)
+
+    _presente(telephone, secret="un-autre-secret-pour-le-second-appareil-01")
+
+    assert appareil in devices.load_devices(), "un appareil confirmé a été purgé"
+
+
+def test_un_appairage_recent_attend_sa_confirmation(telephone):
+    """L'exploitant peut avoir à aller chercher son PC : une attente courte n'est pas un abandon."""
+    appareil, _, _ = _presente(telephone)
+    _vieillir(appareil, devices.DELAI_CONFIRMATION_S / 2)
+
+    _presente(telephone, secret="un-autre-secret-pour-le-second-appareil-02")
+
+    assert appareil in devices.load_devices(), "un appairage en cours a été purgé"
+
+
+@pytest.mark.parametrize("pose", [None, "", "pas une date", 1733000000])
+def test_une_date_illisible_ne_fait_pas_supprimer_la_fiche(telephone, pose):
+    """On ne supprime pas ce qu'on ne sait pas lire."""
+    appareil, _, _ = _presente(telephone)
+    with devices.registre_modifie() as d:
+        if pose is None:
+            del d[appareil]["paired_at"]
+        else:
+            d[appareil]["paired_at"] = pose
+
+    _presente(telephone, secret="un-autre-secret-pour-le-second-appareil-03")
+
+    assert appareil in devices.load_devices(), f"fiche supprimée sur paired_at={pose!r}"
+
+
+def test_le_plafond_refuse_encore_quand_il_est_plein_pour_de_vrai(telephone, client):
+    """Sans ce témoin, une purge trop large rendrait le plafond inopérant."""
+    for k in range(devices.APPAREILS_MAX):
+        a, _, _ = _presente(telephone, secret=f"secret-confirme-{k:02d}-" + "z" * 25)
+        client.post(f"/pos/coffre/appareils/{a}/confirmer")
+
+    jeton, _ = devices.frapper_jeton()
+    r = telephone.post("/api/pos/pair", json={"jeton": jeton, "secret": SECRET})
+
+    assert r.status_code == 400 and str(devices.APPAREILS_MAX) in r.text
