@@ -97,7 +97,7 @@ source .venv/bin/activate
 export PYTHONPATH=modules:.
 
 # Lancer la webapp (port 8001 par défaut)
-uvicorn webapp.main:app --reload --port 8001
+SELFFARM_RELOAD=1 python -m webapp.main
 # → http://localhost:8001
 
 # CLI DNJA

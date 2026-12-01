@@ -341,24 +341,53 @@ def healthz():
 
 
 def main_cli():
+    """Le point d'entrée de SelfFarm : `python -m webapp.main`.
+
+    Il porte deux choses qu'un `uvicorn webapp.main:app` lancé à la main ne porte pas : le refus
+    de servir une écoute large dont la situation n'est pas déclarée, et le fait qu'aucun en-tête
+    de relais n'est cru. `proxy_headers` vaut True par défaut dans uvicorn, et son
+    `forwarded_allow_ips` vaut `127.0.0.1,::1` — la portée du défaut est donc bornée aux clients
+    de la boucle locale, qui ont déjà tous les droits ici ; elle cesse de l'être dès que
+    `FORWARDED_ALLOW_IPS` est élargi, ce que fait toute recette de frontal.
+
+    Tous les lanceurs du dépôt passent par ici, et `test_lanceurs.py` rougit si l'un d'eux
+    revient à un `uvicorn` nu.
+    """
     import ipaddress
 
     import uvicorn
     hote = os.environ.get("SELFFARM_HOST", "127.0.0.1")
+    port = int(os.environ.get("SELFFARM_PORT", "8001"))
+    situation = selffarm_env.situation()
+    # La déclaration de conteneur vaut déclaration de situation : dans un conteneur, écouter
+    # largement est la règle, et ce qui ferme est la publication du port côté hôte. Sans cette
+    # exception, l'image officielle — qui pose SELFFARM_HOST=0.0.0.0 et SELFFARM_CONTENEUR=1 —
+    # refuserait de démarrer. Elle n'est honorée qu'en situation locale, comme dans la garde.
+    conteneur = bool(os.environ.get("SELFFARM_CONTENEUR"))
     try:
         large = not ipaddress.ip_address(hote).is_loopback
     except ValueError:
         large = hote != "localhost"
-    if large and selffarm_env.situation() == "local":
+    if large and situation == "local" and not conteneur:
         raise SystemExit(
             f"Refus de démarrer : SELFFARM_HOST={hote} ouvre l'application au-delà de cette machine, "
             "sans dire dans quelle situation. Déclare SELFFARM_SITUATION=reseau (un téléphone sur le "
             "réseau local) ou SELFFARM_SITUATION=relais (derrière un frontal ou dans un conteneur).")
+
+    # Ce que l'exploitant doit pouvoir lire au démarrage, sans aller chercher la configuration.
+    ou = "dans un conteneur" if conteneur else f"situation « {situation} »"
+    print(f"SelfFarm {__version__} — écoute {hote}:{port}, {ou}", flush=True)
+    if large and not conteneur:
+        print("  ⚠  Pas de mot de passe : tout appareil qui joint cette adresse lit et modifie "
+              "ta compta.\n"
+              "     Sers-la sur un réseau à toi, jamais sur le WiFi d'un marché ou d'un café.",
+              flush=True)
+
     uvicorn.run(
         "webapp.main:app",
-        host=os.environ.get("SELFFARM_HOST", "127.0.0.1"),
-        port=int(os.environ.get("SELFFARM_PORT", "8001")),
-        reload=False,
+        host=hote,
+        port=port,
+        reload=bool(os.environ.get("SELFFARM_RELOAD")),
         # Aucun en-tête de relais n'est cru : « qui parle » se lit sur la connexion.
         proxy_headers=False,
     )

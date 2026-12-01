@@ -111,5 +111,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 
-# Aucun en-tête de relais n'est cru : « qui parle » ne se lit pas dans un en-tête.
-CMD ["sh", "-c", "uvicorn webapp.main:app --host ${SELFFARM_HOST} --port ${SELFFARM_PORT} --no-proxy-headers"]
+# Le point d'entrée porte le refus de servir une écoute large non déclarée, et le fait
+# qu'aucun en-tête de relais n'est cru. Un `uvicorn` nu sauterait les deux.
+CMD ["python", "-m", "webapp.main"]

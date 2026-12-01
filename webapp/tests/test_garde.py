@@ -314,12 +314,18 @@ def test_la_declaration_de_conteneur_se_lit_strictement(monkeypatch, valeur, att
 
 
 def test_les_lanceurs_declarent_leur_situation_et_ne_croient_aucun_en_tete_de_relais():
+    """Les lanceurs ne portent plus `--no-proxy-headers` : le point d'entrée pose
+    `proxy_headers=False` pour tous, et c'est mesuré sur l'appel réel à `uvicorn.run` par
+    `test_une_ecoute_declaree_ou_locale_demarre_sans_croire_d_en_tete_de_relais`. Ce qui se
+    contrôle ici, c'est qu'aucun lanceur ne RÉACTIVE ce qu'il désactivait.
+    Que chacun passe bien par le point d'entrée est tenu par `test_lanceurs.py`."""
     lan = (RACINE / "serve-lan.sh").read_text(encoding="utf-8")
-    assert "SELFFARM_SITUATION=reseau" in lan and "--no-proxy-headers" in lan
+    assert "SELFFARM_SITUATION=reseau" in lan
     image = (RACINE / "Dockerfile").read_text(encoding="utf-8")
-    assert "SELFFARM_CONTENEUR=1" in image and "--no-proxy-headers" in image
+    assert "SELFFARM_CONTENEUR=1" in image
     for fichier in (lan, image):
-        assert "forwarded-allow-ips" not in fichier and "--proxy-headers" not in fichier.replace("--no-proxy-headers", "")
+        assert "forwarded-allow-ips" not in fichier and "--proxy-headers" not in fichier
+        assert "FORWARDED_ALLOW_IPS" not in fichier, "élargir les pairs crus relance l'usurpation"
     composition = (RACINE / "docker-compose.yml").read_text(encoding="utf-8")
     assert '"127.0.0.1:8001:8001"' in composition and "0.0.0.0:8001" not in composition
     assert "0.0.0.0:8001:8001" not in (RACINE / "INSTALL-DOCKER.md").read_text(encoding="utf-8")
@@ -467,3 +473,55 @@ def test_la_declaration_de_conteneur_ne_vaut_qu_en_situation_locale():
 
     # Et sans la déclaration, le conteneur ne sert personne.
     assert juge("local", pair=voisin, serveur=voisin).statut == 403
+
+
+# ── Le point d'entrée : ce que les lanceurs du dépôt traversent désormais ────
+# Mesuré le 01/12/2026 : aucun chemin réel n'appelait `main_cli`, donc son refus ne protégeait
+# rien — et branché tel quel, il aurait refusé l'image officielle, qui pose SELFFARM_HOST=0.0.0.0
+# et SELFFARM_CONTENEUR=1 sans déclarer de situation.
+
+def test_un_conteneur_ecoute_largement_sans_declarer_de_situation():
+    """Dans un conteneur, écouter largement est la règle : ce qui ferme est la publication du
+    port côté hôte. Sans ce cas, le point d'entrée refuserait de démarrer l'image officielle."""
+    r = _demarre(SELFFARM_HOST="0.0.0.0", SELFFARM_CONTENEUR="1")
+
+    assert r.returncode == 0, r.stderr[-300:]
+    assert r.stdout.split()[-3:] == ["LANCE", "0.0.0.0", "False"]
+
+
+def test_hors_conteneur_une_ecoute_large_sans_situation_est_toujours_refusee():
+    """Le témoin : sans lui, honorer la déclaration de conteneur pourrait tout ouvrir."""
+    r = _demarre(SELFFARM_HOST="0.0.0.0", SELFFARM_CONTENEUR="")
+
+    assert r.returncode != 0 and "LANCE" not in r.stdout
+
+
+def test_le_demarrage_dit_sur_quoi_il_ecoute_et_dans_quelle_situation():
+    r = _demarre(SELFFARM_HOST="0.0.0.0", SELFFARM_SITUATION="reseau", SELFFARM_PORT="8003")
+
+    assert "0.0.0.0:8003" in r.stdout, r.stdout
+    assert "reseau" in r.stdout
+
+
+def test_une_ecoute_large_hors_conteneur_annonce_l_absence_de_mot_de_passe():
+    large = _demarre(SELFFARM_HOST="0.0.0.0", SELFFARM_SITUATION="reseau")
+    locale = _demarre(SELFFARM_HOST="127.0.0.1")
+
+    assert "Pas de mot de passe" in large.stdout
+    assert "WiFi d'un marché" in large.stdout
+    assert "Pas de mot de passe" not in locale.stdout, "annoncé alors que rien n'est ouvert"
+
+
+@pytest.mark.parametrize("valeur, attendu", [("", "False"), ("1", "True")])
+def test_le_rechargement_suit_sa_variable(valeur, attendu):
+    """`serve-lan.sh` perd son `--reload` en passant par le point d'entrée : il le redemande
+    par SELFFARM_RELOAD, et rien d'autre ne doit l'activer."""
+    code = ("import uvicorn, webapp.main as m; "
+            "uvicorn.run = lambda *a, **k: print('RELOAD', k.get('reload')); m.main_cli()")
+    r = subprocess.run([sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True,
+                       timeout=120, check=False, cwd=RACINE,
+                       env={**os.environ, "SELFFARM_ENV": "prod", "SELFFARM_SITUATION": "",
+                            "SELFFARM_RELOAD": valeur,
+                            "PYTHONPATH": f"{RACINE / 'modules'}:{RACINE}"})
+
+    assert r.stdout.split()[-2:] == ["RELOAD", attendu], r.stdout

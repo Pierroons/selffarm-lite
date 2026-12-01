@@ -86,8 +86,7 @@ exec env \
   SELFFARM_HOST=0.0.0.0 \
   SELFFARM_SITUATION=reseau \
   SELFFARM_CONTENEUR= \
-  .venv/bin/uvicorn webapp.main:app \
-    --host 0.0.0.0 \
-    --no-proxy-headers \
-    --port "$PORT" \
-    --reload
+  SELFFARM_PORT="$PORT" \
+  SELFFARM_RELOAD=1 \
+  PYTHONPATH="modules:." \
+  .venv/bin/python -m webapp.main
