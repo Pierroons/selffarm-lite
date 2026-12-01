@@ -26,6 +26,13 @@ Ces deux limites tiennent au seul fait que le réseau local est servi en clair. 
 qui permettrait au téléphone de prouver sa possession sans montrer son secret, n'est exposé
 qu'en contexte sécurisé — donc jamais sur une adresse du réseau local en `http://`. La réponse
 est un certificat signé par une autorité approuvée sur le téléphone, pas un palliatif ici.
+
+⚠️ Avant d'écrire ici un palliatif cryptographique — un HMAC ou une signature codés à la main
+pour se passer de `crypto.subtle` —, sache deux choses. D'abord `crypto.subtle` revient de
+lui-même dès que le réseau local est servi en HTTPS, et ce palliatif devient alors du code mort.
+Ensuite l'authentification de SelfFarm n'a pas vocation à naître dans ce module : elle est prévue
+du côté de SelfRecover, qui n'est pas encore branché ici. Ce qui vit dans ce fichier est un
+appairage de coffre de sauvegarde, pas une porte d'entrée.
 """
 from __future__ import annotations
 
