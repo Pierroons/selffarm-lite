@@ -240,5 +240,10 @@ async def _refuser(send, verdict: Verdict) -> None:
     corps = f"Refusé : {verdict.motif}.{aide}\n".encode()
     await send({"type": "http.response.start", "status": verdict.statut, "headers": [
         (b"content-type", b"text/plain; charset=utf-8"), (b"content-length", str(len(corps)).encode()),
-        (b"x-content-type-options", b"nosniff"), (b"cache-control", b"no-store")]})
+        (b"x-content-type-options", b"nosniff"), (b"cache-control", b"no-store"),
+        # Sans cette fermeture, le serveur garde la connexion vivante, et doit donc lire le
+        # corps jusqu'au bout avant de pouvoir la réutiliser : un client refusé faisait ingérer
+        # tout ce qu'il annonçait. Ce n'est pas de la mémoire — c'est du temps et de la bande
+        # passante dépensés pour une requête déjà jugée.
+        (b"connection", b"close")]})
     await send({"type": "http.response.body", "body": corps})
