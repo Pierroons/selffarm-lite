@@ -508,3 +508,34 @@ def test_la_page_dit_quoi_regarder_quand_le_lien_ne_s_ouvre_pas(telephone, clien
     page = client.post("/pos/coffre/appairer").text
     assert "Le lien ne s'ouvre pas sur le téléphone" in page
     assert "VPN ou un pare-feu sur le téléphone" in page
+
+
+
+# ── La page du PC montre le code de chaque appareil en attente, à l'heure locale ──
+
+def test_chaque_appareil_en_attente_porte_son_code(telephone, client):
+    premier, _, _ = _presente(telephone)
+    second, _, _ = _presente(telephone, secret="un-second-secret-d-appareil-pour-ce-banc-01")
+
+    liste = client.get("/pos/coffre/appareils").text
+
+    codes = {devices.code_de_verification(premier), devices.code_de_verification(second)}
+    assert len(codes) == 2, "deux appareils, un seul code : le banc ne distingue rien"
+    for code in codes:
+        assert code in liste, f"le code {code} n'est pas affiché"
+
+
+def test_l_heure_de_presentation_est_dite_a_l_heure_de_la_machine(telephone, client, monkeypatch):
+    """Le registre écrit en UTC : un téléphone présenté à 06:17 à Paris s'affichait 05:17."""
+    import time
+    monkeypatch.setenv("TZ", "Europe/Paris")
+    time.tzset()
+    try:
+        appareil, _, _ = _presente(telephone)
+        with devices.registre_modifie() as d:
+            d[appareil]["paired_at"] = "2026-12-03T05:17:59.000+00:00"
+        liste = client.get("/pos/coffre/appareils").text
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert "03/12 06:17" in liste and "05:17" not in liste

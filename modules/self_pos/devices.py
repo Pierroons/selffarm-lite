@@ -167,6 +167,19 @@ def registre_modifie():
         os.close(fd)
 
 
+def code_de_verification(appareil) -> str:
+    """Le code que le téléphone affiche, et que la page du PC montre à côté de lui.
+
+    L'exploitant confirme l'appareil dont le code est celui de son écran. Le code vient de
+    l'identifiant que la machine a tiré pour l'appareil : qui se présente avec un QR
+    photographié reçoit un autre identifiant, donc un autre code. Sans lui, deux
+    présentations s'affichaient toutes deux « Android » — indiscernables (relevé par une
+    relecture indépendante du lot 0.5.0). Le téléphone le calcule de la même façon, dans
+    `codeDeVerification` de mobile.js."""
+    s = str(appareil or "")[:6].upper()
+    return f"{s[:3]} {s[3:]}" if len(s) == 6 else s
+
+
 def _empreinte(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 

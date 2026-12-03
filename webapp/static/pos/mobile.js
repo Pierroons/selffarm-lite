@@ -865,6 +865,14 @@ async function renderCoffre() {
   document.getElementById('panier').classList.remove('show');
   const content = document.getElementById('content');
   const vault = await dbGet('settings', 'vault');
+  const attente = await dbGet('settings', 'appairage');
+  if ((!vault || !vault.value) && attente && attente.value) {
+    content.innerHTML = `<div class="card"><h2>🔐 Coffre de sauvegarde</h2>
+      <p>En attente de confirmation sur le PC. Ce téléphone s'y est présenté sous le code :</p>
+      <p style="font-size:28px; font-family:monospace; letter-spacing:3px; text-align:center; margin:14px 0;"><strong>${escapeHtml(codeDeVerification(attente.value.appareil))}</strong></p>
+      <p>Sur le PC, confirme <strong>l'appareil qui porte ce code</strong>, et aucun autre : un appareil au code différent n'est pas ce téléphone.</p></div>`;
+    return;
+  }
   if (!vault || !vault.value) {
     content.innerHTML = `<div class="card"><h2>🔐 Coffre de sauvegarde</h2>
       <p>Ce téléphone n'est pas encore appairé. Sur le PC : <strong>Sauvegardes → Appairer un coffre mobile</strong>, puis scanne le QR affiché.</p></div>`;
@@ -1002,6 +1010,14 @@ function octetsVersB64u(o, rembourre) {
 }
 function enTeteAppareil(coffre) { return {'X-SelfFarm-Appareil': coffre.appareil + '.' + coffre.secret}; }
 
+// Le code que ce téléphone affiche, et que la page du PC montre à côté de lui : l'exploitant
+// confirme l'appareil dont le code est celui de cet écran. Calculé comme
+// `code_de_verification` dans self_pos/devices.py — un banc tient l'accord des deux.
+function codeDeVerification(appareil) {
+  const s = String(appareil || '').slice(0, 6).toUpperCase();
+  return s.length === 6 ? s.slice(0, 3) + ' ' + s.slice(3) : s;
+}
+
 async function tryPairing() {
   const m = /^#a=([A-Za-z0-9_-]{20,})\.([A-Za-z0-9_-]{40,})$/.exec(location.hash);
   // Le fragment quitte l'adresse tout de suite : ni l'historique ni une capture ne le gardent.
@@ -1017,7 +1033,9 @@ async function tryPairing() {
     if (!r.ok) throw new Error(r.status === 403 ? 'QR expiré ou déjà utilisé : affiche-en un nouveau sur le PC' : 'HTTP ' + r.status);
     const data = await r.json();
     await dbPut('settings', {key: 'appairage', value: {appareil: data.appareil, secret, masque}});
-    toast('📱 Présenté au PC. Confirme ce téléphone sur le PC (Sauvegardes → Appairer).', 'info', 6000);
+    toast('📱 Présenté au PC sous le code ' + codeDeVerification(data.appareil)
+          + '. Sur le PC, confirme l\'appareil qui porte ce code.', 'info', 15000);
+    setScreen('coffre');            // le code y reste affiché jusqu'à la confirmation
     await reprendreAppairage();
   } catch (e) {
     toast('Appairage échoué : ' + e.message, 'error', 5000);
@@ -1069,6 +1087,7 @@ async function attendreConfirmation() {
     await dbDelete('settings', 'appairage');
     fetch('/api/pos/pair/recue', {method: 'POST', headers: enTeteAppareil(a)}).catch(() => {});
     toast('🔐 Coffre de sauvegarde appairé', 'info', 3000);
+    if (app.currentScreen === 'coffre') renderCoffre();
     syncBackup(false);
     return;
   }

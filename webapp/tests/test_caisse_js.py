@@ -71,3 +71,29 @@ def test_pc_injoignable_la_caisse_dit_quoi_regarder(verdict):
         assert attendu in v["d_elle_meme"][0], f"l'aide ne dit plus : {attendu!r}"
     assert v["au_bouton"] and v["au_bouton"][-1] == v["d_elle_meme"][0], \
         "le bouton d'état du PC ne redonne pas l'aide"
+
+
+# ── Le code de vérification : le même des deux côtés ────────────────────────
+# Relevé par une relecture indépendante du lot 0.5.0 : deux présentations s'affichaient toutes
+# deux « Android » sur la page du PC — celle d'un tiers qui aurait photographié le QR et celle
+# du vrai téléphone étaient indiscernables.
+
+def test_le_telephone_et_le_pc_calculent_le_meme_code(verdict):
+    from self_pos.devices import code_de_verification
+    for appareil, code_js in verdict["codes"].items():
+        assert code_js == code_de_verification(appareil), f"{appareil!r} : JS {code_js!r}"
+    assert verdict["codes"]["3f2a91c04b7e4d2e9f1a"] == "3F2 A91"
+
+
+def test_le_telephone_annonce_son_code_et_le_garde_a_l_ecran(verdict):
+    v = verdict["presentation"]
+    assert "3F2 A91" in v["message"], v["message"]
+    assert v["ecrans"] == ["coffre"], "la caisse doit passer sur l'écran où le code reste affiché"
+    assert "garde" in v["ecran_final"] and "3F2 A91" not in v["ecran_final"], \
+        "une fois confirmé, l'écran du coffre doit montrer le coffre, plus le code d'attente"
+
+
+def test_l_ecran_du_coffre_montre_le_code_jusqu_a_la_confirmation(verdict):
+    v = verdict["ecran"]
+    assert "ABC DEF" in v["attente"] and "aucun autre" in v["attente"]
+    assert "ABC DEF" not in v["apres"], "le code reste affiché après l'appairage"

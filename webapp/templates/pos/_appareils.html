@@ -8,9 +8,9 @@
     <span>📱</span>
     <span style="flex:1;">{{ d.label }}
       {% if not d.empreinte %}<em style="color:var(--warm-amber);"> — à ré-appairer</em>
-      {% elif not d.confirme %}<em style="color:var(--warm-amber);"> — vient de se présenter : est-ce ton téléphone ?</em>{% endif %}
+      {% elif not d.confirme %}<em style="color:var(--warm-amber);"> — vient de se présenter sous le code <strong style="font-family:monospace; font-style:normal; letter-spacing:1px;">{{ id|code_appareil }}</strong> : ton téléphone affiche-t-il ce code ? Sinon, ce n'est pas lui.</em>{% endif %}
     </span>
-    <span style="font-size:10.5px; color:var(--text-muted);">{{ d.paired_at[:16]|replace('T',' ') }}{% if d.last_seen %} · vu {{ d.last_seen[:16]|replace('T',' ') }}{% endif %}</span>
+    <span style="font-size:10.5px; color:var(--text-muted);">{{ d.paired_at|heure_locale }}{% if d.last_seen %} · vu {{ d.last_seen|heure_locale }}{% endif %}</span>
     {% if d.empreinte and not d.confirme %}
     <form method="post" action="/pos/coffre/appareils/{{ id }}/confirmer"><button type="submit" class="btn">Confirmer</button></form>
     {% endif %}

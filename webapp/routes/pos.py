@@ -77,6 +77,24 @@ TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
+def _heure_locale(iso) -> str:
+    """Une date enregistrée en UTC, dite à l'heure de la machine : « 03/12 06:17 ». Le registre
+    des appareils l'écrivait telle quelle : un téléphone présenté à 06:17 s'affichait à 05:17."""
+    try:
+        return datetime.fromisoformat(str(iso)).astimezone().strftime("%d/%m %H:%M")
+    except (TypeError, ValueError):
+        return ""
+
+
+def _code_appareil(appareil) -> str:
+    from self_pos.devices import code_de_verification
+    return code_de_verification(appareil)
+
+
+templates.env.filters["heure_locale"] = _heure_locale
+templates.env.filters["code_appareil"] = _code_appareil
+
+
 # ============================================================
 # Page d'accueil POS
 # ============================================================
