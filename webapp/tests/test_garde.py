@@ -307,7 +307,9 @@ def test_la_declaration_de_conteneur_ne_vaut_pas_en_relais_ni_sans_elle():
     assert sans.statut == 403
 
 
-@pytest.mark.parametrize("valeur, attendu", [("1", True), ("oui", True), (" TRUE ", True), ("0", False), ("", False), ("non", False)])
+@pytest.mark.parametrize("valeur, attendu", [("1", True), ("oui", True), (" TRUE ", True), ("0", False), ("", False), ("non", False),
+                                             # le vocabulaire est fermé : une déclaration qui donne les droits de la machine ne se devine pas
+                                             ("on", False), ("vrai", False), ("2", False)])
 def test_la_declaration_de_conteneur_se_lit_strictement(monkeypatch, valeur, attendu):
     monkeypatch.setenv("SELFFARM_CONTENEUR", valeur)
     assert selffarm_env.conteneur() is attendu
@@ -590,3 +592,46 @@ def test_le_rechargement_suit_sa_variable(valeur, attendu):
                             "PYTHONPATH": f"{RACINE / 'modules'}:{RACINE}"})
 
     assert r.stdout.split()[-2:] == ["RELOAD", attendu], r.stdout
+
+
+# ── Propriétés de la garde qu'aucun banc ne tenait ──────────────────────────
+# Relevées par une relecture indépendante du lot 0.5.0 : des mutants y survivaient.
+
+def test_la_garde_est_la_couche_la_plus_exterieure():
+    """« Avant la session, avant la moindre redirection » : la garde doit envelopper tout le
+    reste. Starlette range la dernière couche ajoutée en tête de liste."""
+    from webapp.main import app
+    assert app.user_middleware[0].cls is garde.Garde, [m.cls for m in app.user_middleware]
+
+
+def test_la_garde_juge_avant_la_redirection_d_installation(monkeypatch):
+    """Installation inachevée et nom inconnu : la garde refuse en 421 avant toute redirection
+    vers l'installation, et sans poser de session."""
+    import webapp.main as m
+    monkeypatch.setattr(m, "is_onboarding_done", lambda: False)
+    c = TestClient(m.app, base_url="http://pas-un-nom-declare.invalid:8001", client=("127.0.0.1", 50000),
+                   follow_redirects=False)
+    r = c.get("/compta")
+    assert r.status_code == 421, f"{r.status_code} : la garde ne juge plus en premier"
+    assert "set-cookie" not in {k.lower() for k in r.headers}, "une session posée avant la garde"
+    temoin = TestClient(m.app, base_url="http://127.0.0.1:8001", client=("127.0.0.1", 50000),
+                        follow_redirects=False).get("/compta")
+    assert temoin.status_code == 302, "le témoin : la machine, elle, est bien redirigée vers l'installation"
+
+
+def test_une_origine_repetee_est_refusee():
+    """Seul l'hôte répété avait son banc : deux `Origin` laissent deviner laquelle sera lue."""
+    import asyncio
+    scope = _scope("http")
+    scope["method"] = "POST"
+    scope["headers"] = [(b"host", ICI.encode()), (b"origin", f"http://{ICI}".encode()),
+                        (b"origin", b"http://site-piege.invalid")]
+    _, envoyes = asyncio.run(_joue(scope))
+    assert envoyes[0]["status"] == 400
+
+
+def test_le_nom_0_0_0_0_designe_la_machine():
+    """Des navigateurs joignent la machine sous `0.0.0.0` : ce nom vaut `localhost`."""
+    v = garde.juger(situation="local", noms=NOMS, methode="GET", pair="127.0.0.1", serveur="127.0.0.1",
+                    en_tetes={b"host": b"0.0.0.0:8001"}, conteneur=False, demo=False)
+    assert v.statut == 200 and v.machine, v

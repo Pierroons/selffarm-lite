@@ -597,3 +597,91 @@ def test_le_marche_de_la_vraie_caisse_sans_crypto_subtle_est_reconnu_une_fois(te
     assert rejoue.json()["deja_enregistre"] is True
     assert copie.headers["location"].endswith("?deja=1"), "la copie de la caisse n'est pas reconnue"
     assert len([s for s in pos.list_sessions() if s["lieu"] == lieu]) == 1
+
+
+# ── Propriétés de l'appairage qu'aucun banc ne tenait ───────────────────────
+# Relevées par une relecture indépendante du lot 0.5.0. Les bancs comparaient « deux minutes »
+# et « dix appareils » à leurs propres constantes : un jeton à dix minutes ou cinquante
+# appareils passaient. Les valeurs sont écrites ici en clair.
+
+def test_un_jeton_vit_deux_minutes_et_pas_plus(monkeypatch):
+    monkeypatch.setattr(devices, "_JETON", None)
+    t0 = 1_800_000_000.0
+    monkeypatch.setattr(devices.time, "time", lambda: t0)
+    jeton, _ = devices.frapper_jeton()
+    monkeypatch.setattr(devices.time, "time", lambda: t0 + 119)
+    assert devices.consommer_jeton(jeton) is not None, "un jeton de 119 s doit servir"
+
+    jeton, _ = devices.frapper_jeton()
+    monkeypatch.setattr(devices.time, "time", lambda: t0 + 119 + 121)
+    assert devices.consommer_jeton(jeton) is None, "un jeton de 121 s doit être mort"
+
+
+def test_le_registre_tient_dix_appareils_et_pas_onze(pc):
+    for k in range(10):
+        a = devices.inscrire_appareil(f"secret-numero-{k:02d}-" + "q" * 25, "Téléphone", b"\0" * 32)
+        devices.confirmer_appareil(a)
+    with pytest.raises(ValueError, match="10 appareils"):
+        devices.inscrire_appareil("secret-numero-11-" + "q" * 25, "Téléphone", b"\0" * 32)
+
+
+def test_le_jeton_et_le_masque_sont_tires_au_sort(monkeypatch):
+    monkeypatch.setattr(devices, "_JETON", None)
+    (j1, m1), (j2, m2) = devices.frapper_jeton(), devices.frapper_jeton()
+    assert j1 != j2 and len(j1) >= 32, "un jeton de moins de 192 bits se devine"
+    o1, o2 = _octets(m1), _octets(m2)
+    assert len(o1) == 32 and o1 != o2 and any(o1), "le masque doit être aléatoire, de 32 octets"
+
+
+@pytest.mark.parametrize("taille, attendu", [(4096, 403), (4097, 413)])
+def test_le_corps_d_appairage_est_borne_a_4096_octets(telephone, taille, attendu):
+    """403 sous la borne : le corps est lu, et le faux jeton refusé. Au-delà, rien n'est lu."""
+    debut = b'{"jeton": "x", "secret": "'
+    corps = debut + b"s" * (taille - len(debut) - 2) + b'"}'
+    assert len(corps) == taille
+    r = telephone.post("/api/pos/pair", content=corps, headers={"Content-Type": "application/json"})
+    assert r.status_code == attendu, r.text
+
+
+def test_le_depot_de_marche_est_borne_a_8_mio(telephone, client):
+    appareil, _, _ = _presente(telephone)
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+    corps = b'{"format": "selffarm-pos-marche", "x": "' + b"y" * (8 * 1024 * 1024) + b'"}'
+    r = telephone.post("/api/pos/marche", content=corps,
+                       headers={**_qui(appareil), "Content-Type": "application/json"})
+    assert r.status_code == 413, r.status_code
+
+
+def test_un_corps_sans_longueur_annoncee_n_est_pas_lu(telephone):
+    """Un corps envoyé par morceaux n'annonce pas sa longueur : il serait lu sans plafond."""
+    def morceaux():
+        yield b'{"jeton": "x", '
+        yield b'"secret": "y"}'
+    r = telephone.post("/api/pos/pair", content=morceaux(), headers={"Content-Type": "application/json"})
+    assert r.status_code == 411, r.status_code
+
+
+def test_un_en_tete_d_appareil_demesure_n_est_pas_meme_cherche(monkeypatch):
+    def interdit():
+        raise AssertionError("le registre a été lu pour un en-tête démesuré")
+    monkeypatch.setattr(devices, "load_devices", interdit)
+    assert devices.appareil_presente("a" * 32 + "." + "s" * 300) is None
+
+
+def test_le_passage_d_un_appareil_s_ecrit_au_plus_une_fois_par_minute(telephone, client, monkeypatch):
+    appareil, _, _ = _presente(telephone)
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+    ecritures = []
+    vrai = devices.registre_modifie
+    monkeypatch.setattr(devices, "registre_modifie", lambda: (ecritures.append(1), vrai())[1])
+    for _ in range(5):
+        assert devices.appareil_confirme(f"{appareil}.{SECRET}") == appareil
+    assert len(ecritures) == 1, f"{len(ecritures)} écritures du registre pour cinq requêtes"
+
+
+def test_la_cle_n_est_dite_rangee_que_par_un_appareil_confirme(telephone):
+    """Un appareil non confirmé qui dit « reçue » ferait oublier le masque avant que le vrai
+    téléphone ait reçu sa clé."""
+    appareil, _, _ = _presente(telephone)
+    assert telephone.post("/api/pos/pair/recue", headers=_qui(appareil)).status_code == 401
+    assert "masque" in devices.load_devices()[appareil]

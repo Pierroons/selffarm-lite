@@ -131,3 +131,26 @@ def test_un_compte_non_mesurable_n_autorise_pas_l_ecriture(client, monkeypatch):
 
     assert r.status_code == 200
     assert r.headers["X-Selfagribook-Ecriture-Created"] == "false"
+
+
+# ── Confirmer et révoquer, essayés sur un appareil qui existe ───────────────
+# Relevé par une relecture indépendante du lot 0.5.0 : le banc ci-dessus essaie l'appareil « x »,
+# qui n'existe pas — ces deux routes rendent alors 404 « appareil inconnu » avec ou sans la
+# fermeture de la démonstration. Rouvertes, elles restaient vertes.
+
+@pytest.mark.parametrize("geste", ["confirmer", "revoquer"])
+def test_en_demonstration_un_vrai_appareil_ne_se_confirme_ni_ne_se_revoque(client, monkeypatch, geste):
+    from self_pos import devices
+    appareil = devices.inscrire_appareil("secret-d-un-appareil-de-demonstration-0001", "Téléphone", b"\0" * 32)
+    try:
+        monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
+        r = client.post(f"/pos/coffre/appareils/{appareil}/{geste}", follow_redirects=False)
+        assert r.status_code == 404
+        fiche = devices.load_devices().get(appareil)
+        assert fiche is not None and not fiche.get("confirme"), "la démonstration a touché au registre"
+
+        monkeypatch.setattr(selffarm_env, "est_demo", lambda: False)
+        temoin = client.post(f"/pos/coffre/appareils/{appareil}/{geste}", follow_redirects=False)
+        assert temoin.status_code == 303, "le témoin : hors démonstration, le geste aboutit"
+    finally:
+        devices.revoquer_appareil(appareil)
