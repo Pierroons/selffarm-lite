@@ -222,7 +222,7 @@ class Garde:
                 "sont tenus pour la machine elle-même et reçoivent tout.", situation)
         if verdict.statut != 200:
             log.info("refus %s : %s (%s %s, pair %s)", verdict.statut, verdict.motif,
-                     scope["method"], scope.get("path"), pair)
+                     scope["method"], _pour_le_journal(scope.get("path")), _pour_le_journal(pair))
             await _refuser(send, verdict)
             return
         scope.setdefault("state", {})["machine"] = verdict.machine
@@ -232,6 +232,19 @@ class Garde:
             await _refuser(send, Verdict(403, "rien n'est servi hors de la machine"))
         else:
             await self.telephone(scope, receive, send)
+
+
+def _pour_le_journal(texte, longueur: int = 200) -> str:
+    """Un texte venu du client, rendu inoffensif pour une ligne de journal.
+
+    Le chemin d'une requête arrive décodé : `%0A` y est un vrai saut de ligne. Écrit tel quel,
+    il laissait un client refusé commencer une ligne du journal par le texte de son choix, au
+    format exact des vraies — mesuré par une relecture indépendante du lot 0.5.0, y compris à
+    travers le navigateur du PC depuis un site piégé. Les caractères non imprimables sont
+    rendus par leur échappement, et la longueur est bornée."""
+    texte = "" if texte is None else str(texte)
+    sur = "".join(c if c.isprintable() else repr(c)[1:-1] for c in texte[:longueur])
+    return sur + ("…" if len(texte) > longueur else "")
 
 
 async def _refuser(send, verdict: Verdict) -> None:

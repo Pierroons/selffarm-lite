@@ -409,6 +409,44 @@ def test_un_frontal_non_declare_est_signale_une_fois(caplog):
     assert "relais" in alertes[0].getMessage()
 
 
+# ── Le journal ne s'écrit pas sous la dictée d'un client refusé ─────────────
+# Mesuré par une relecture indépendante du lot 0.5.0 : `GET /x%0A23:59:59 [INFO] webapp.garde — …`
+# sous un nom refusé produisait une ligne de journal qui commençait par le texte choisi.
+
+FORGEE = "23:59:59 [INFO] webapp.garde — accès accordé à l'administrateur"
+
+
+def _refus_journalise(caplog, chemin: str) -> list[str]:
+    import asyncio
+    import logging
+
+    scope = _scope("http")
+    scope["path"] = chemin
+    scope["headers"] = [(b"host", b"pas-un-nom-declare.invalid:8001")]
+    with caplog.at_level(logging.INFO, logger="webapp.garde"):
+        _, envoyes = asyncio.run(_joue(scope))
+    assert envoyes[0]["status"] == 421, "le témoin : la requête doit être refusée"
+    return [r.getMessage() for r in caplog.records if r.name == "webapp.garde"]
+
+
+@pytest.mark.parametrize("separateur", ["\n", "\r", "\r\n", "\u2028", "\x1b[2K\r"])
+def test_un_client_refuse_n_ecrit_pas_de_ligne_au_journal(caplog, separateur):
+    messages = _refus_journalise(caplog, f"/x{separateur}{FORGEE}")
+    assert messages, "le refus n'est plus journalisé : ce banc ne contrôle plus rien"
+    for m in messages:
+        assert not any(not c.isprintable() for c in m), f"caractère de contrôle au journal : {m!r}"
+        suivantes = m.splitlines()[1:]
+        assert not any(l.startswith("23:59:59") for l in suivantes), f"ligne forgée au journal : {suivantes}"
+
+
+def test_le_chemin_journalise_reste_lisible_et_borne(caplog):
+    lisible = _refus_journalise(caplog, "/compta/écritures")
+    assert any("/compta/écritures" in m for m in lisible), "un chemin ordinaire doit rester tel quel"
+    caplog.clear()
+    long = _refus_journalise(caplog, "/" + "a" * 5000)
+    assert all(len(m) < 600 for m in long), "un chemin démesuré remplit le journal"
+
+
 # ── Les plages locales, éprouvées une à une ────────────────────────────────
 # Aucun banc n'employait un pair du réseau local en IPv4 : retirer `192.168.0.0/16` de
 # `RESEAUX_LOCAUX` laissait toute la suite verte (mesuré par les deux visions d'une
