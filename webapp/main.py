@@ -379,9 +379,10 @@ def main_cli():
     print(f"SelfFarm {__version__} — écoute {hote}:{port}, {ou}", flush=True)
     if large and not conteneur:
         print("  ⚠  Pas de mot de passe : tout appareil qui joint cette adresse lit et modifie "
-              "ta compta.\n"
-              "     Sers-la sur un réseau à toi, jamais sur le WiFi d'un marché ou d'un café.",
-              flush=True)
+              "ta compta.", flush=True)
+        if situation == "reseau":
+            print("     Au marché, passe par le partage 4G du tel ou le hotspot du PC, jamais par "
+                  "le WiFi du lieu.", flush=True)
 
     uvicorn.run(
         "webapp.main:app",

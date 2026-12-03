@@ -508,8 +508,11 @@ def test_une_ecoute_large_hors_conteneur_annonce_l_absence_de_mot_de_passe():
     locale = _demarre(SELFFARM_HOST="127.0.0.1")
 
     assert "Pas de mot de passe" in large.stdout
-    assert "WiFi d'un marché" in large.stdout
+    assert "WiFi du lieu" in large.stdout and "partage 4G" in large.stdout
     assert "Pas de mot de passe" not in locale.stdout, "annoncé alors que rien n'est ouvert"
+    # Un frontal sert ailleurs qu'au marché : l'issue « partage 4G » n'y a pas de sens.
+    relais = _demarre(SELFFARM_HOST="0.0.0.0", SELFFARM_SITUATION="relais")
+    assert "Pas de mot de passe" in relais.stdout and "partage 4G" not in relais.stdout
 
 
 @pytest.mark.parametrize("valeur, attendu", [("", "False"), ("1", "True")])

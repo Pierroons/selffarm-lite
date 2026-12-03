@@ -44,7 +44,7 @@ def test_le_texte_nomme_les_lieux_du_wifi_qui_n_est_pas_le_tien(cible):
     assert not manquants, f"{cible.name} ne nomme plus : {', '.join(manquants)}"
 
 
-@pytest.mark.parametrize("cible", [MODE_MARCHE, INSTALL_DOCKER, SERVE_LAN], ids=lambda p: p.name)
+@pytest.mark.parametrize("cible", [MODE_MARCHE, INSTALL_DOCKER], ids=lambda p: p.name)
 def test_le_texte_dit_l_absence_de_mot_de_passe(cible):
     texte = _bloc_d_alerte() if cible == MODE_MARCHE else _lit(cible)
     assert "mot de passe" in texte, f"{cible.name} n'avertit plus qu'il n'y a pas de mot de passe"
@@ -76,12 +76,21 @@ def test_install_docker_dit_qu_ufw_ne_referme_pas_un_port_publie():
         "INSTALL-DOCKER.md ne dit plus POURQUOI : Docker écrit ses règles avant celles d'ufw"
 
 
-def test_serve_lan_affiche_l_avertissement_a_l_ecran():
-    """Dans un script, une phrase en commentaire n'est lue par personne : elle doit être
-    dans un `echo`."""
+def test_serve_lan_ne_repete_pas_l_avertissement_du_demarrage():
+    """L'absence de mot de passe est annoncée par le point d'entrée, au démarrage de toute
+    écoute large — c'est tenu par `test_garde.py`. Mesuré le 02/12/2026 au premier lancement
+    réel : `serve-lan.sh` la répétait juste au-dessus, en d'autres mots."""
     lignes = [l for l in _lit(SERVE_LAN).splitlines()
-              if l.startswith("echo") and "mot de passe" in l]
-    assert lignes, "serve-lan.sh ne montre plus l'avertissement : il n'est qu'en commentaire"
+              if l.lstrip().startswith("echo") and "mot de passe" in l]
+    assert not lignes, f"serve-lan.sh répète l'avertissement du point d'entrée : {lignes}"
+
+
+def test_serve_lan_dit_quoi_regarder_quand_le_telephone_n_ouvre_pas_l_adresse():
+    """Mesuré le 02/12/2026 : un pare-feu par VPN sur le téléphone bloquait le réseau local,
+    et rien ne le laissait deviner."""
+    lignes = " ".join(l for l in _lit(SERVE_LAN).splitlines() if l.lstrip().startswith("echo"))
+    for attendu in ("même réseau que ce PC", "VPN ou un pare-feu sur le téléphone", "réseau local"):
+        assert attendu in lignes, f"serve-lan.sh n'affiche plus : {attendu!r}"
 
 
 # ── La page d'appairage : ce que le mécanisme ne protège pas ────────────────

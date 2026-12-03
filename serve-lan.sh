@@ -41,16 +41,10 @@ if [ -z "$LAN_IP" ]; then
   LAN_IP=$(hostname -I | awk '{print $1}')
 fi
 
-# ─── Avertissement UFW ──────────────────────────────────────────────────────
-if ! command -v ufw >/dev/null 2>&1; then
-  echo "⚠  UFW non installé — recommandé pour sécuriser l'expo LAN :"
-  echo "   sudo apt install ufw && sudo ufw allow from 192.168.1.0/24 to any port $PORT proto tcp && sudo ufw enable"
-  echo ""
-elif ! sudo -n ufw status 2>/dev/null | grep -q "Status: active"; then
-  echo "⚠  UFW pas actif — règle conseillée :"
-  echo "   sudo ufw allow from 192.168.1.0/24 to any port $PORT proto tcp && sudo ufw enable"
-  echo ""
-fi
+# ─── Le pare-feu ────────────────────────────────────────────────────────────
+# Le réseau conseillé se déduit de l'adresse détectée, en /24 : c'est celui d'une box.
+bash "$PROJECT_DIR/scripts/pare-feu-lan.sh" "$PORT" "${LAN_IP%.*}.0/24"
+echo ""
 
 # ─── Vérification BDD existante ─────────────────────────────────────────────
 DATA_DIR="${HOME}/.selffarm-perso"
@@ -71,8 +65,9 @@ echo "  📱 Mobile LAN     : http://$LAN_IP:$PORT"
 echo "  📱 PWA SelfPOS    : http://$LAN_IP:$PORT/pos/mobile"
 echo "  💾 BDD            : $DATA_DIR/compta.db"
 echo ""
-echo "  ⚠  Pas de mot de passe : tout appareil de ce réseau lit et modifie ta compta."
-echo "     Au marché, utilise le partage 4G du tel ou le hotspot du PC, jamais le WiFi du lieu."
+echo "  Le téléphone n'ouvre pas l'adresse ? Il doit être sur le même réseau que ce PC."
+echo "  Un VPN ou un pare-feu sur le téléphone peut bloquer le réseau local : exclus-le,"
+echo "  ou mets-le en pause le temps de servir."
 echo ""
 echo "  Ctrl+C pour arrêter."
 echo "═══════════════════════════════════════════════════════════════"
