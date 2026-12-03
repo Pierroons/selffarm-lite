@@ -136,6 +136,22 @@ window.addEventListener('online', updateNet);
 window.addEventListener('offline', updateNet);
 
 // ============ PC SelfFarm connection check ============
+// Mesuré le 02/12/2026 : un pare-feu par VPN sur le téléphone bloquait le réseau local, et la
+// caisse n'affichait qu'un « PC ✗ ». L'aide est donnée une fois d'elle-même, et à la demande.
+const AIDE_PC_INJOIGNABLE = 'PC injoignable. Le téléphone doit être sur le même réseau que le PC. '
+  + 'Un VPN ou un pare-feu sur ce téléphone peut bloquer le réseau local : exclus-le, ou mets-le '
+  + 'en pause. Le pare-feu du PC doit aussi laisser passer le port de SelfFarm.';
+
+function pcInjoignable(dot, label) {
+  app.pcStatus = 'disconnected';
+  dot.style.background = '#b85751';
+  label.textContent = 'PC ✗';
+  if (!app.aidePcDonnee) {
+    app.aidePcDonnee = true;
+    toast(AIDE_PC_INJOIGNABLE, 'warn', 9000);
+  }
+}
+
 async function checkPCConnection() {
   const dot = document.getElementById('pcDot');
   const label = document.getElementById('pcLabel');
@@ -168,13 +184,9 @@ async function checkPCConnection() {
         return;
       }
     }
-    app.pcStatus = 'disconnected';
-    dot.style.background = '#b85751';
-    label.textContent = 'PC ✗';
+    pcInjoignable(dot, label);
   } catch (err) {
-    app.pcStatus = 'disconnected';
-    dot.style.background = '#b85751';
-    label.textContent = 'PC ✗';
+    pcInjoignable(dot, label);
   }
 }
 
@@ -184,7 +196,7 @@ document.getElementById('pcStatusBtn').addEventListener('click', () => {
   checkPCConnection().then(() => {
     if (app.pcStatus === 'connected') toast('✓ PC SelfFarm joignable', 'info');
     else if (app.pcStatus === 'not_configured') toast('Configure l\'URL du PC dans Réglages', 'warn', 3000);
-    else toast('PC injoignable — vérifie WiFi/hotspot', 'error', 3000);
+    else toast(AIDE_PC_INJOIGNABLE, 'error', 9000);
   });
 });
 
@@ -1012,16 +1024,36 @@ async function tryPairing() {
   }
 }
 
-// Attend la confirmation sur le PC, puis range la clé démasquée. Repris à chaque ouverture
-// tant que la confirmation n'est pas venue.
-async function reprendreAppairage() {
+// Attend la confirmation sur le PC, puis range la clé démasquée. Une seule attente à la fois.
+// Un raté réseau ne l'interrompt plus : mesuré le 03/12/2026 sur un vrai téléphone, un seul
+// échec de requête y mettait fin en silence, et l'appairage restait bloqué jusqu'au
+// rechargement de la caisse. Elle reprend aussi quand la caisse revient au premier plan :
+// un écran éteint suspend les minuteries de la page.
+let attenteAppairage = null;
+function reprendreAppairage() {
+  if (!attenteAppairage) {
+    attenteAppairage = attendreConfirmation().finally(() => { attenteAppairage = null; });
+  }
+  return attenteAppairage;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') reprendreAppairage();
+});
+
+async function attendreConfirmation() {
   const enCours = await dbGet('settings', 'appairage');
   if (!enCours || !enCours.value) return;
   const a = enCours.value;
+  let rates = 0;
   for (let essai = 0; essai < 90; essai++) {
     let r;
-    try { r = await fetch('/api/pos/pair/cle', {headers: enTeteAppareil(a)}); }
-    catch (e) { return; }                                   // PC injoignable : on reprendra
+    try { r = await fetch('/api/pos/pair/cle', {headers: enTeteAppareil(a), cache: 'no-store'}); }
+    catch (e) {                                             // PC injoignable : on réessaie
+      if (++rates === 3) toast('PC injoignable : j\'attends encore la confirmation…', 'warn', 4000);
+      await new Promise(ok => setTimeout(ok, 2000));
+      continue;
+    }
+    rates = 0;
     if (r.status === 202) { await new Promise(ok => setTimeout(ok, 2000)); continue; }
     if (r.status === 401 || r.status === 410) {             // refusé sur le PC, ou clé déjà remise
       await dbDelete('settings', 'appairage');
@@ -1040,6 +1072,7 @@ async function reprendreAppairage() {
     syncBackup(false);
     return;
   }
+  toast('Toujours pas confirmé sur le PC : j\'attendrai de nouveau en revenant sur la caisse.', 'warn', 5000);
 }
 
 (async function init() {
