@@ -311,10 +311,26 @@ app.add_middleware(Garde, telephone=app_telephone)
 
 
 # Static
+class StatiquesRevalides(StaticFiles):
+    """Les fichiers statiques, revalidés à chaque chargement.
+
+    Starlette les sert avec un ETag et une date, sans `Cache-Control` : le navigateur décide
+    alors seul combien de temps les garder. Mesuré le 02/12/2026 sur un vrai téléphone : Firefox
+    a fait tourner un `mobile.js` antérieur à la mise à jour sans même le redemander, jusqu'au
+    rechargement manuel — or le protocole d'appairage avait changé entre-temps.
+    `no-cache` ne veut pas dire « pas de cache » : le navigateur garde sa copie, et demande au
+    serveur si elle est encore la bonne ; la réponse est un 304 de quelques octets."""
+
+    def file_response(self, *args, **kwargs):
+        reponse = super().file_response(*args, **kwargs)
+        reponse.headers.setdefault("cache-control", "no-cache")
+        return reponse
+
+
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_DIR.mkdir(exist_ok=True)
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-app_telephone.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.mount("/static", StatiquesRevalides(directory=STATIC_DIR), name="static")
+app_telephone.mount("/static", StatiquesRevalides(directory=STATIC_DIR), name="static")
 
 # Routers
 app.include_router(home_router)
