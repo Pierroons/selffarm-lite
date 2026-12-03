@@ -235,6 +235,28 @@ def test_un_telephone_appaire_depose_son_marche(telephone, client):
     assert telephone.post("/pos/import-marche", files={"file": ("m.json", json.dumps(MARCHE))}).status_code == 404
 
 
+def test_le_depot_puis_l_import_de_sa_copie_n_enregistrent_qu_un_marche(telephone, client):
+    """Le scénario mesuré par une relecture indépendante : le téléphone dépose son marché et en
+    télécharge une copie ; l'exploitant importe ensuite la copie sur le PC."""
+    from self_pos import storage as pos
+    marche = {**MARCHE, "device_uuid": "dev-essai-depot-copie",
+              "session": {**MARCHE["session"], "lieu": "Marché déposé puis importé",
+                          "started_at": "2026-11-02T06:30:00.000Z"},
+              "ventes": [{**MARCHE["ventes"][0], "offline_uuid": "mob-depot-copie"}]}
+    appareil, _, _ = _presente(telephone)
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+
+    depot = telephone.post("/api/pos/marche", json=marche, headers=_qui(appareil))
+    redepot = telephone.post("/api/pos/marche", json=marche, headers=_qui(appareil))
+    copie = client.post("/pos/import-marche", files={"file": ("m.json", json.dumps(marche))},
+                        follow_redirects=False)
+
+    assert depot.json()["deja_enregistre"] is False
+    assert redepot.json() == {**depot.json(), "deja_enregistre": True}
+    assert copie.headers["location"] == f"/pos/sessions/{depot.json()['session_id']}/recap?deja=1"
+    assert len([s for s in pos.list_sessions() if s["lieu"] == "Marché déposé puis importé"]) == 1
+
+
 # ── le téléphone démasque ce que la machine masque ────────────────────────────
 @pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
 def test_le_telephone_demasque_la_cle_que_la_machine_a_masquee():

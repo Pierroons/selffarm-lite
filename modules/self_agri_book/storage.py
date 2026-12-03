@@ -310,6 +310,16 @@ MIGRATIONS: list[tuple[int, str, str]] = [
             replicated_to TEXT NOT NULL DEFAULT '[]'     -- JSON array d'ids de supports
         );
     """),
+    (17, "add_pos_session_origine", """
+        -- L'origine d'un marché déposé par un téléphone : l'appareil, et l'heure d'ouverture de
+        -- la session sur ce téléphone. Un même marché déposé deux fois — le dépôt direct puis
+        -- l'import de sa copie, ou un dépôt rejoué — retrouve sa session au lieu d'en créer une
+        -- seconde, qui doublait chargement et résidus. NULL pour les sessions ouvertes sur le PC
+        -- et les fichiers qui ne portent pas ces champs.
+        ALTER TABLE pos_session ADD COLUMN origine TEXT;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_pos_session_origine
+            ON pos_session(origine) WHERE origine IS NOT NULL;
+    """),
 ]
 
 

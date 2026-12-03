@@ -128,18 +128,29 @@ def get_session_ouverte() -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-def create_session(date_marche: str, lieu: str, notes: str | None = None) -> dict[str, Any]:
+def create_session(date_marche: str, lieu: str, notes: str | None = None,
+                   origine: str | None = None) -> dict[str, Any]:
+    """`origine` identifie un marché déposé par un téléphone ; elle est unique, et une seconde
+    session de même origine lève `sqlite3.IntegrityError`."""
     init_db()
     if not date_marche or not lieu:
         raise ValueError("create_session : date_marche et lieu requis")
     with _conn() as c:
         cur = c.execute(
-            "INSERT INTO pos_session (date_marche, lieu, notes) VALUES (?, ?, ?)",
-            (date_marche, lieu.strip(), notes),
+            "INSERT INTO pos_session (date_marche, lieu, notes, origine) VALUES (?, ?, ?, ?)",
+            (date_marche, lieu.strip(), notes, origine),
         )
         new_id = cur.lastrowid
     log.info("Session POS créée #%s — %s à %s", new_id, date_marche, lieu)
     return get_session(new_id)
+
+
+def session_par_origine(origine: str) -> dict[str, Any] | None:
+    """La session d'un marché déjà déposé, s'il l'a été."""
+    init_db()
+    with _conn() as c:
+        ligne = c.execute("SELECT id FROM pos_session WHERE origine = ?", (origine,)).fetchone()
+    return get_session(ligne[0]) if ligne else None
 
 
 def mark_session_cloturee(session_id: int, ecriture_id: int | None) -> dict[str, Any] | None:

@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import sqlite3
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,7 @@ from self_pos.storage import (
     list_ventes,
     save_produit,
     save_vente,
+    session_par_origine,
     toggle_produit,
 )
 
@@ -250,6 +252,7 @@ async def pos_session_recap(request: Request, session_id: int):
             "ventes": list_ventes(session_id),
             "chargement": list_chargement(session_id),
             "residus": list_residus(session_id=session_id, active_only=False),
+            "deja": request.query_params.get("deja") == "1",
         },
     )
 
@@ -395,8 +398,44 @@ async def pos_import_marche_page(request: Request):
     )
 
 
-def _importer_marche(data) -> int:
-    """Importe un marché exporté par le téléphone ; rend l'identifiant de sa session."""
+def _origine_du_marche(data: dict) -> str | None:
+    """Ce qui identifie un marché venu d'un téléphone : l'appareil, et l'heure à laquelle la
+    session y a été ouverte. Un fichier qui ne les porte pas n'a pas d'origine, et chacun de
+    ses imports crée sa session, comme avant."""
+    appareil = data.get("device_uuid")
+    ouvert = (data.get("session") or {}).get("started_at")
+    if not (isinstance(appareil, str) and isinstance(ouvert, str)):
+        return None
+    appareil, ouvert = appareil.strip(), ouvert.strip()
+    if not appareil or not ouvert or len(appareil) > 100 or len(ouvert) > 40:
+        return None
+    return f"{appareil}|{ouvert}"
+
+
+def _session_deja_enregistree(origine: str | None) -> int | None:
+    """La session d'un marché déjà déposé, close si sa clôture avait échoué ; sinon None."""
+    if not origine:
+        return None
+    deja = session_par_origine(origine)
+    if not deja:
+        return None
+    if deja.get("statut") != "cloturee":
+        try:
+            cloture_session(deja["id"])
+        except Exception:
+            log.exception("Clôture d'un marché déjà déposé échouée (session #%s)", deja["id"])
+    log.info("Marché déjà enregistré (session #%s) : rien n'est recréé", deja["id"])
+    return deja["id"]
+
+
+def _importer_marche(data) -> tuple[int, bool]:
+    """Importe un marché exporté par le téléphone. Rend l'identifiant de sa session, et si ce
+    marché était déjà enregistré — auquel cas rien n'est ajouté.
+
+    Mesuré par une relecture indépendante du lot 0.5.0 : le téléphone dépose le marché ET en
+    télécharge une copie, que l'habitude de la 0.4.17 était d'importer. Chaque import créait
+    une session : les ventes ne doublaient pas (dédoublonnées), mais chargement et résidus si,
+    et la revue de stock devenait fausse."""
     from datetime import datetime
     # Toute la forme se contrôle AVANT la création de la session : un fichier refusé à
     # mi-chemin laissait une session ouverte, qui captait ensuite les nouvelles ventes.
@@ -417,9 +456,20 @@ def _importer_marche(data) -> int:
     lieu = session_data.get("lieu") or "Marché mobile"
     notes_extra = session_data.get("notes") or ""
 
+    origine = _origine_du_marche(data)
+    deja = _session_deja_enregistree(origine)
+    if deja is not None:
+        return deja, True
+
     # Crée la session
     try:
-        session = create_session(date_marche, lieu, notes_extra or None)
+        session = create_session(date_marche, lieu, notes_extra or None, origine=origine)
+    except sqlite3.IntegrityError:
+        # Deux dépôts simultanés du même marché : le second retrouve la session du premier.
+        deja = _session_deja_enregistree(origine)
+        if deja is None:
+            raise
+        return deja, True
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     session_id = session["id"]
@@ -446,7 +496,7 @@ def _importer_marche(data) -> int:
              session_id, summary["ventes_creees"], summary["chargement_lignes"],
              summary["residus_lignes"], summary["ecriture_compta_id"])
 
-    return session_id
+    return session_id, False
 
 
 @router.post("/pos/import-marche")
@@ -472,9 +522,9 @@ async def pos_import_marche(request: Request):
     except (ValueError, RecursionError) as e:
         raise HTTPException(status_code=400, detail=f"JSON invalide : {type(e).__name__}")
 
-    session_id = _importer_marche(data)
-    # Affiche page récap
-    return RedirectResponse(url=f"/pos/sessions/{session_id}/recap?imported=1", status_code=303)
+    session_id, deja = _importer_marche(data)
+    suite = "?deja=1" if deja else ""
+    return RedirectResponse(url=f"/pos/sessions/{session_id}/recap{suite}", status_code=303)
 
 
 def _importer_contenu(session_id: int, data: dict, summary: dict) -> None:
@@ -962,7 +1012,8 @@ async def api_pos_depot_marche(request: Request):
     _hors_demonstration()
     _appareil_ou_refus(request)
     donnees = await _corps_json(request, DEPOT_MARCHE_MAX)
-    return JSONResponse({"ok": True, "session_id": _importer_marche(donnees)})
+    session_id, deja = _importer_marche(donnees)
+    return JSONResponse({"ok": True, "session_id": session_id, "deja_enregistre": deja})
 
 
 @router.post("/pos/sessions/{session_id}/chargement")

@@ -115,3 +115,87 @@ def test_la_suppression_d_une_session_emporte_ses_ventes():
     pos.save_vente(session_id=session["id"], lignes=[], total_ttc=2.0, mode_paiement="especes")
     pos.delete_session(session["id"])
     assert pos.get_session(session["id"]) is None and pos.list_ventes(session["id"]) == []
+
+
+# ── Un même marché enregistré une seule fois ────────────────────────────────
+# Mesuré par une relecture indépendante du lot 0.5.0 : le téléphone dépose le marché ET en
+# télécharge une copie, que l'habitude de la 0.4.17 était d'importer. Au second import,
+# (sessions, ventes, résidus, écritures) passaient de (1, 1, 1, 1) à (2, 1, 2, 1) : la revue
+# de stock comptait deux fois ce qui restait.
+
+def _marche(nom: str, ouvert: str = "2026-11-02T06:30:00.000Z") -> dict:
+    return {
+        "format": "selffarm-pos-marche", "device_uuid": f"dev-essai-{nom}",
+        "session": {"date_marche": "2026-11-02", "lieu": f"Marché {nom}", "started_at": ouvert},
+        "chargement": [{"produit_nom": "Miel", "unite": "pot", "quantite_chargee": 10}],
+        "ventes": [{"offline_uuid": f"mob-{nom}-{ouvert}", "lignes": [], "total_ttc": 12.5,
+                    "mode_paiement": "especes"}],
+        "residus": [{"produit_nom": "Miel", "unite": "pot", "quantite": 2, "status": "stock"}],
+    }
+
+
+def _enregistre(lieu: str) -> tuple[int, int, int, int]:
+    """(sessions, ventes, lignes de chargement, résidus) enregistrés pour ce lieu."""
+    from self_pos.chargement import list_chargement
+    from self_pos.residus import list_residus
+    ids = [s["id"] for s in pos.list_sessions() if s["lieu"] == lieu]
+    return (len(ids), sum(len(pos.list_ventes(i)) for i in ids),
+            sum(len(list_chargement(i)) for i in ids),
+            sum(len(list_residus(session_id=i, active_only=False)) for i in ids))
+
+
+def test_un_marche_importe_deux_fois_n_est_enregistre_qu_une_fois(client):
+    m = _marche("double-import")
+
+    premier, second = _importe(client, m), _importe(client, m)
+
+    assert (premier.status_code, second.status_code) == (303, 303)
+    assert premier.headers["location"].split("?")[0] == second.headers["location"].split("?")[0]
+    assert _enregistre(m["session"]["lieu"]) == (1, 1, 1, 1)
+
+
+def test_le_recap_dit_que_rien_n_a_ete_ajoute(client):
+    m = _marche("recap")
+    premier, second = _importe(client, m), _importe(client, m)
+
+    assert "deja=1" not in premier.headers["location"]
+    assert "Ce marché était déjà enregistré" in client.get(second.headers["location"]).text
+    assert "déjà enregistré" not in client.get(premier.headers["location"]).text
+
+
+def test_deux_marches_du_meme_telephone_restent_deux(client):
+    """Le témoin : sans lui, refuser tout second marché d'un téléphone passerait."""
+    matin = _marche("deux-marches", "2026-11-02T06:30:00.000Z")
+    soir = {**_marche("deux-marches", "2026-11-02T16:00:00.000Z")}
+    _importe(client, matin)
+    _importe(client, soir)
+    assert _enregistre(matin["session"]["lieu"])[0] == 2
+
+
+def test_un_fichier_sans_origine_s_importe_comme_avant(client):
+    """Une exportation qui ne porte ni appareil ni heure d'ouverture ne peut pas être
+    reconnue : chaque import crée sa session. La limite est assumée, pas cachée."""
+    m = _marche("sans-origine")
+    del m["device_uuid"]
+    _importe(client, m)
+    _importe(client, m)
+    assert _enregistre(m["session"]["lieu"])[0] == 2
+
+
+def test_deux_imports_simultanes_ne_creent_qu_une_session(client, monkeypatch):
+    """Le second import ne voit pas encore la session du premier : l'index unique le rattrape."""
+    m = _marche("simultanes")
+    _importe(client, m)
+    vrai = route_pos.session_par_origine
+    appels = []
+
+    def pas_encore_visible(origine):
+        appels.append(origine)
+        return None if len(appels) == 1 else vrai(origine)
+
+    monkeypatch.setattr(route_pos, "session_par_origine", pas_encore_visible)
+    second = _importe(client, m)
+
+    assert second.status_code == 303 and "deja=1" in second.headers["location"]
+    assert len(appels) == 2, "l'index unique n'a pas été sollicité : ce banc ne joue pas la course"
+    assert _enregistre(m["session"]["lieu"]) == (1, 1, 1, 1)
