@@ -387,18 +387,27 @@ def main_cli():
     if large and situation == "local" and not conteneur:
         raise SystemExit(
             f"Refus de démarrer : SELFFARM_HOST={hote} ouvre l'application au-delà de cette machine, "
-            "sans dire dans quelle situation. Déclare SELFFARM_SITUATION=reseau (un téléphone sur le "
-            "réseau local) ou SELFFARM_SITUATION=relais (derrière un frontal ou dans un conteneur).")
+            "sans dire dans quelle situation. Pour la caisse d'un téléphone sur le réseau local : "
+            "SELFFARM_SITUATION=reseau (ce que pose serve-lan.sh). Derrière un frontal : "
+            "SELFFARM_SITUATION=relais et SELFFARM_NOMS=<le nom public> — seule la caisse est alors "
+            "servie, à tous, cette machine comprise. Dans un conteneur : SELFFARM_CONTENEUR=1, que "
+            "pose l'image.")
 
     # Ce que l'exploitant doit pouvoir lire au démarrage, sans aller chercher la configuration.
     ou = "dans un conteneur" if conteneur else f"situation « {situation} »"
     print(f"SelfFarm {__version__} — écoute {hote}:{port}, {ou}", flush=True)
-    if large and not conteneur:
-        print("  ⚠  Pas de mot de passe : tout appareil qui joint cette adresse lit et modifie "
-              "ta compta.", flush=True)
-        if situation == "reseau":
-            print("     Au marché, passe par le partage 4G du tel ou le hotspot du PC, jamais par "
-                  "le WiFi du lieu.", flush=True)
+    # Ce que reçoit le réseau, dit tel qu'il est : mesuré le 02/12/2026 avec un vrai téléphone,
+    # la compta lui répond 404. Le risque est l'écoute d'un réseau partagé, pas la lecture.
+    if large and not conteneur and situation == "reseau":
+        print("  ⚠  Pas de mot de passe. Le réseau ne reçoit que la caisse du téléphone, mais il "
+              "n'est pas chiffré :", flush=True)
+        print("     sur un réseau partagé, qui l'écoute peut se faire passer pour ton téléphone.",
+              flush=True)
+        print("     Au marché, passe par le partage 4G du tel ou le hotspot du PC, jamais par "
+              "le WiFi du lieu.", flush=True)
+    elif large and not conteneur and not selffarm_env.est_demo():
+        print("  ⚠  Derrière un frontal, SelfFarm ne distingue plus cette machine d'un visiteur : "
+              "seule la caisse est servie, à tous.", flush=True)
 
     uvicorn.run(
         "webapp.main:app",

@@ -547,10 +547,34 @@ def test_une_ecoute_large_hors_conteneur_annonce_l_absence_de_mot_de_passe():
 
     assert "Pas de mot de passe" in large.stdout
     assert "WiFi du lieu" in large.stdout and "partage 4G" in large.stdout
+    assert "ne reçoit que la caisse" in large.stdout and "lit et modifie" not in large.stdout
     assert "Pas de mot de passe" not in locale.stdout, "annoncé alors que rien n'est ouvert"
-    # Un frontal sert ailleurs qu'au marché : l'issue « partage 4G » n'y a pas de sens.
+    # Un frontal sert ailleurs qu'au marché, et ne sert que la caisse, à tous.
     relais = _demarre(SELFFARM_HOST="0.0.0.0", SELFFARM_SITUATION="relais")
-    assert "Pas de mot de passe" in relais.stdout and "partage 4G" not in relais.stdout
+    assert "seule la caisse est servie" in relais.stdout and "partage 4G" not in relais.stdout
+
+
+def test_le_refus_de_demarrer_conseille_la_bonne_declaration():
+    """Il conseillait `relais` « dans un conteneur » : ce serait fermer l'application à sa propre
+    machine. Le conteneur a sa déclaration, et `relais` ne sert que la caisse."""
+    r = _demarre(SELFFARM_HOST="0.0.0.0")
+    assert "SELFFARM_CONTENEUR=1" in r.stderr and "SELFFARM_NOMS" in r.stderr
+    assert "seule la caisse" in r.stderr
+    assert "relais (derrière un frontal ou dans un conteneur)" not in r.stderr
+
+
+def test_la_demonstration_ne_s_annonce_pas_comme_un_frontal():
+    r = _demarre(SELFFARM_HOST="0.0.0.0", SELFFARM_ENV="demo", SELFFARM_NOMS="demo.exemple.invalid")
+    assert r.returncode == 0 and "seule la caisse" not in r.stdout
+
+
+def test_le_refus_421_nomme_ce_qu_il_faut_declarer():
+    import asyncio
+    scope = _scope("http")
+    scope["headers"] = [(b"host", b"pas-un-nom-declare.invalid:8001")]
+    _, envoyes = asyncio.run(_joue(scope))
+    assert envoyes[0]["status"] == 421
+    assert b"SELFFARM_NOMS" in envoyes[1]["body"]
 
 
 @pytest.mark.parametrize("valeur, attendu", [("", "False"), ("1", "True")])

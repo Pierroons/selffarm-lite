@@ -48,9 +48,14 @@ def test_le_texte_nomme_les_lieux_du_wifi_qui_n_est_pas_le_tien(cible):
 def test_le_texte_dit_l_absence_de_mot_de_passe(cible):
     texte = _bloc_d_alerte() if cible == MODE_MARCHE else _lit(cible)
     assert "mot de passe" in texte, f"{cible.name} n'avertit plus qu'il n'y a pas de mot de passe"
-    # Dire « pas de mot de passe » sans dire ce que cela coûte n'avertit de rien.
-    assert re.search(r"lit et modifie ta compta", texte), \
-        f"{cible.name} ne dit plus ce que peut un appareil du réseau"
+    # Dire « pas de mot de passe » sans dire ce que cela coûte n'avertit de rien — et dire plus
+    # que vrai fait douter du reste. Mesuré le 02/12/2026 avec un vrai téléphone : le réseau
+    # reçoit 404 sur la compta. Le risque est l'écoute d'un réseau partagé.
+    assert "ne reçoit que la caisse" in texte, f"{cible.name} ne dit plus ce que reçoit le réseau"
+    assert re.search(r"se faire\s+passer pour ton téléphone", texte), \
+        f"{cible.name} ne dit plus ce que peut celui qui écoute"
+    assert "lit et modifie ta compta" not in texte, \
+        f"{cible.name} exagère : depuis la garde, le réseau ne lit pas la compta"
 
 
 def test_le_texte_du_marche_donne_l_issue_sans_wifi_du_lieu():
@@ -121,3 +126,19 @@ def test_hors_reseau_la_page_n_affiche_pas_une_limite_qui_ne_s_applique_pas(clie
     page = _page(client, monkeypatch, "local")
     assert "agir à la place du téléphone" not in page
     assert "ne sert que cette machine" in page, "la page ne dit plus qu'un téléphone ne peut pas la joindre"
+
+
+# ── Le README dit qui peut joindre SelfFarm ─────────────────────────────────
+# Relevé par une relecture indépendante du lot 0.5.0 : `SELFFARM_SITUATION` et `SELFFARM_NOMS`
+# n'apparaissaient que dans le code. Derrière un frontal, tout rendait 421 sans que rien dise
+# pourquoi, et `relais` fermait l'application à sa propre machine sans que rien le dise.
+
+README = RACINE / "README.md"
+
+
+def test_le_readme_decrit_les_trois_situations():
+    texte = _lit(README)
+    for attendu in ("SELFFARM_SITUATION=reseau", "SELFFARM_SITUATION=relais", "SELFFARM_NOMS",
+                    "SELFFARM_CONTENEUR=1", "421", "seule caisse"):
+        assert attendu in texte, f"le README ne dit plus : {attendu!r}"
+    assert "lit et modifie ta compta" not in texte

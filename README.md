@@ -110,6 +110,27 @@ python -m self_aid.cli search --statut ja-installation
 python -m self_aid.cli search --bio --zone Dordogne
 ```
 
+## Qui peut joindre SelfFarm
+
+SelfFarm n'a pas de mot de passe. Ce qu'il sert dépend de la situation que tu déclares au
+lancement, et il refuse de démarrer une écoute ouverte au réseau sans elle.
+
+| Situation | Comment la déclarer | Ce que reçoit ta machine | Ce que reçoit le réseau |
+|---|---|---|---|
+| Sur cette machine (par défaut) | rien : `python -m webapp.main` | toute l'application, sur `http://localhost:8001` | rien |
+| La caisse d'un téléphone | `./serve-lan.sh`, qui pose `SELFFARM_SITUATION=reseau` | toute l'application, sur `http://localhost:8003` | la seule caisse du téléphone |
+| Derrière un frontal | `SELFFARM_SITUATION=relais` et `SELFFARM_NOMS=<nom public>` | la seule caisse, comme tout visiteur | la seule caisse |
+
+- **Derrière un frontal**, tout arrive par lui : SelfFarm ne distingue plus ta machine d'un
+  visiteur, et ne sert donc que la caisse, à tous. Le nom public se déclare dans
+  `SELFFARM_NOMS` (plusieurs noms séparés par des virgules) ; sans lui, chaque requête est
+  refusée en 421.
+- **Sous Docker**, l'image se déclare elle-même (`SELFFARM_CONTENEUR=1`), et c'est la publication
+  du port sur `127.0.0.1` qui ferme : voir [INSTALL-DOCKER.md](INSTALL-DOCKER.md).
+- **Sur le réseau local**, le réseau n'est pas chiffré : sur un wifi partagé, qui l'écoute peut se
+  faire passer pour ton téléphone. Sers la caisse sur un réseau à toi — au marché, le partage 4G
+  du téléphone ou le hotspot du PC.
+
 ## Routes webapp live
 
 | Route | Rôle |

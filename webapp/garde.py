@@ -248,8 +248,9 @@ def _pour_le_journal(texte, longueur: int = 200) -> str:
 
 
 async def _refuser(send, verdict: Verdict) -> None:
-    aide = ("\nSur la machine où tourne SelfFarm, ouvre l'adresse http://localhost suivie du port."
-            if verdict.statut == 403 else "")
+    aide = {403: "\nSur la machine où tourne SelfFarm, ouvre l'adresse http://localhost suivie du port.",
+            421: "\nSi c'est le nom sous lequel tu sers SelfFarm, déclare-le dans SELFFARM_NOMS."
+            }.get(verdict.statut, "")
     corps = f"Refusé : {verdict.motif}.{aide}\n".encode()
     await send({"type": "http.response.start", "status": verdict.statut, "headers": [
         (b"content-type", b"text/plain; charset=utf-8"), (b"content-length", str(len(corps)).encode()),

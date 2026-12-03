@@ -173,9 +173,10 @@ port sur `0.0.0.0`, un appareil du réseau qui se présente sous le nom `localho
 Pour la caisse sur téléphone, installe SelfFarm sans Docker (`install.sh`) et lance `serve-lan.sh` : ton PC
 garde tout, le téléphone ne reçoit que sa caisse.
 
-> ⚠️ **Le réseau sur lequel tu l'ouvres doit être à toi.** SelfFarm n'a pas de mot de passe : tout appareil
-> du même réseau lit et modifie ta compta. Jamais sur un wifi partagé — marché, coopérative, gîte, café.
-> Au marché, passe par le partage 4G de ton téléphone ou le hotspot de ton PC.
+> ⚠️ **Le réseau sur lequel tu l'ouvres doit être à toi.** Le réseau ne reçoit que la caisse du téléphone,
+> mais SelfFarm n'a pas de mot de passe et le réseau local n'est pas chiffré : sur un wifi partagé —
+> marché, coopérative, gîte, café —, qui l'écoute peut se faire passer pour ton téléphone. Au marché,
+> passe par le partage 4G de ton téléphone ou le hotspot de ton PC.
 
 > ⚠️ **Sous Docker, ne compte pas sur le pare-feu (ufw) pour refermer un port** : Docker écrit ses règles
 > de redirection avant celles d'ufw, et un port publié reste joignable malgré un `ufw deny`. La seule
