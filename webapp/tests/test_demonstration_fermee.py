@@ -15,7 +15,7 @@ RACINE = Path(__file__).resolve().parents[2]
 
 FERMEES = [
     ("GET", "/api/pos/hotspot-status"), ("GET", "/api/pos/qr-code"), ("GET", "/api/pos/qr-code?url=http://x.invalid"),
-    ("GET", "/pos/coffre/appairer"), ("POST", "/api/pos/pair"),
+    ("GET", "/pos/coffre/appairer"), ("GET", "/pos/coffre/appareils"), ("POST", "/api/pos/pair"),
     ("GET", "/api/pos/backup/manifest"), ("GET", "/api/pos/backup/download"),
     ("GET", "/api/pos/pair/cle"), ("POST", "/api/pos/pair/recue"), ("POST", "/api/pos/marche"),
     ("POST", "/pos/coffre/appairer"), ("POST", "/pos/coffre/appareils/x/confirmer"), ("POST", "/pos/coffre/appareils/x/revoquer"),

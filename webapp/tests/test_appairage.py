@@ -452,3 +452,37 @@ def test_le_plafond_refuse_encore_quand_il_est_plein_pour_de_vrai(telephone, cli
     r = telephone.post("/api/pos/pair", json={"jeton": jeton, "secret": SECRET})
 
     assert r.status_code == 400 and str(devices.APPAREILS_MAX) in r.text
+
+
+
+# ── La page d'appairage montre le téléphone qui vient de se présenter ───────
+# Mesuré le 03/12/2026 sur un vrai téléphone : il restait invisible tant qu'on ne rechargeait
+# pas la page, qui demande pourtant de le confirmer ici.
+
+def test_la_page_d_appairage_redemande_la_liste_toute_seule(client):
+    page = client.get("/pos/coffre/appairer").text
+    assert 'hx-get="/pos/coffre/appareils"' in page
+    assert 'hx-trigger="every' in page
+
+
+def test_un_telephone_qui_se_presente_apparait_dans_la_liste(telephone, client):
+    assert "vient de se présenter" not in client.get("/pos/coffre/appareils").text
+    appareil, _, _ = _presente(telephone)
+
+    liste = client.get("/pos/coffre/appareils")
+
+    assert liste.status_code == 200
+    assert "vient de se présenter" in liste.text
+    assert f"/pos/coffre/appareils/{appareil}/confirmer" in liste.text
+    assert "<html" not in liste.text.lower(), "la liste doit venir seule, pas dans une page entière"
+
+
+def test_la_liste_des_appareils_n_est_pas_servie_au_telephone(telephone):
+    assert telephone.get("/pos/coffre/appareils").status_code == 404
+
+
+def test_la_page_dit_quoi_regarder_quand_le_lien_ne_s_ouvre_pas(telephone, client):
+    """`telephone` déclare la situation `reseau` : c'est là que la piste a un sens."""
+    page = client.post("/pos/coffre/appairer").text
+    assert "Le lien ne s'ouvre pas sur le téléphone" in page
+    assert "VPN ou un pare-feu sur le téléphone" in page

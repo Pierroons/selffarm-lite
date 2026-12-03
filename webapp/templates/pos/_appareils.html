@@ -1,0 +1,21 @@
+{# La liste des appareils de la page d'appairage, seule : la page la redemande toutes les
+   3 secondes, pour qu'un téléphone qui vient de se présenter y apparaisse. #}
+{% if devices %}
+<div class="card" style="padding:16px; margin-top:14px;">
+  <h3 style="font-size:12.5px; font-weight:600; color:var(--text-primary); margin-bottom:10px;">Appareils</h3>
+  {% for id, d in devices.items() %}
+  <div style="display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid var(--border-subtle); font-size:12px; color:var(--text-primary);">
+    <span>📱</span>
+    <span style="flex:1;">{{ d.label }}
+      {% if not d.empreinte %}<em style="color:var(--warm-amber);"> — à ré-appairer</em>
+      {% elif not d.confirme %}<em style="color:var(--warm-amber);"> — vient de se présenter : est-ce ton téléphone ?</em>{% endif %}
+    </span>
+    <span style="font-size:10.5px; color:var(--text-muted);">{{ d.paired_at[:16]|replace('T',' ') }}{% if d.last_seen %} · vu {{ d.last_seen[:16]|replace('T',' ') }}{% endif %}</span>
+    {% if d.empreinte and not d.confirme %}
+    <form method="post" action="/pos/coffre/appareils/{{ id }}/confirmer"><button type="submit" class="btn">Confirmer</button></form>
+    {% endif %}
+    <form method="post" action="/pos/coffre/appareils/{{ id }}/revoquer"><button type="submit" class="btn">{% if d.empreinte and not d.confirme %}Refuser{% else %}Révoquer{% endif %}</button></form>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}

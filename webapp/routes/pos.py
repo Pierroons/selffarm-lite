@@ -889,6 +889,14 @@ async def pos_coffre_frapper(request: Request):
     return _page_appairage(request, tampon.getvalue().decode("utf-8"), adresse)
 
 
+@router.get("/pos/coffre/appareils", response_class=HTMLResponse)
+async def pos_coffre_appareils(request: Request):
+    """La liste des appareils seule, que la page d'appairage redemande toutes les 3 secondes."""
+    _hors_demonstration()
+    from self_pos.devices import load_devices
+    return templates.TemplateResponse(request, "pos/_appareils.html", {"devices": load_devices()})
+
+
 @router.post("/pos/coffre/appareils/{appareil}/confirmer")
 async def pos_coffre_confirmer(appareil: str):
     _hors_demonstration()
