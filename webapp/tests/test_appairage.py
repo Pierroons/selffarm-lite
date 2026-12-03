@@ -539,3 +539,61 @@ def test_l_heure_de_presentation_est_dite_a_l_heure_de_la_machine(telephone, cli
         monkeypatch.undo()
         time.tzset()
     assert "03/12 06:17" in liste and "05:17" not in liste
+
+
+# ── Le contrat entre le PC et la caisse, joué à travers la vraie caisse ──────
+# Relevé par une relecture indépendante du lot 0.5.0 : aucun banc ne confrontait les deux bouts.
+# Le QR pouvait écrire un autre fragment, la caisse attendre un autre nom de champ ou d'en-tête,
+# et chaque côté restait vert dans ses propres bancs. Ici, ce que fabrique la vraie caisse
+# (harnais_caisse.js, mode contrat) est rejoué sur le vrai serveur.
+
+HARNAIS = Path(__file__).with_name("harnais_caisse.js")
+
+
+def _caisse(entree: dict) -> dict:
+    node = shutil.which("node")
+    assert node, "node est requis pour confronter la caisse au serveur"
+    r = subprocess.run([node, str(HARNAIS), str(RACINE / "webapp/static/pos/mobile.js"), json.dumps(entree)],
+                       capture_output=True, text=True, timeout=60, check=False)
+    assert r.returncode == 0, f"le harnais a échoué :\n{r.stderr[-2000:]}"
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def test_la_caisse_lit_le_qr_du_pc_et_le_pc_lit_ce_qu_elle_envoie(telephone):
+    jeton, masque = devices.frapper_jeton()
+    lu = _caisse({"fragment": route_pos.fragment_d_appairage(jeton, masque)})
+
+    assert lu.get("corps"), "la caisse n'a pas reconnu le fragment que le QR du PC écrit"
+    assert lu["efface"], "le fragment doit quitter l'adresse dès sa lecture"
+    assert lu["masque_garde"] == masque
+    presente = telephone.post("/api/pos/pair", json=lu["corps"])
+    assert presente.status_code == 200, f"le serveur refuse ce que la caisse envoie : {presente.text}"
+
+    en_tete = _caisse({"appareil": presente.json()["appareil"], "secret": lu["corps"]["secret"]})["en_tete"]
+    assert telephone.get("/api/pos/pair/cle", headers=en_tete).status_code == 202, \
+        "le serveur ne reconnaît pas l'en-tête que la caisse fabrique"
+
+
+def test_le_marche_de_la_vraie_caisse_sans_crypto_subtle_est_reconnu_une_fois(telephone, client):
+    """Sur le réseau en http://, `crypto.subtle` n'existe pas : l'export doit aller au bout. Et
+    le dépôt direct, son rejeu, puis l'import de la copie téléchargée sur le PC — le scénario
+    de la relecture — ne font qu'un marché."""
+    from self_pos import storage as pos
+    appareil, _, _ = _presente(telephone)
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+    lieu = "Marché déposé par la vraie caisse"
+
+    v = _caisse({"depot": {"lieu": lieu, "appareil": appareil, "secret": SECRET}})
+
+    assert v["cloturee"] and v["telecharge"] == 1, "l'export s'est arrêté avant la fin"
+    assert len(v["depots"]) == 1 and v["telecharge_copie"] == 1
+    depot = v["depots"][0]
+    premier = telephone.post("/api/pos/marche", json=depot["corps"], headers=depot["en_tete"])
+    rejoue = telephone.post("/api/pos/marche", json=depot["corps"], headers=depot["en_tete"])
+    copie = client.post("/pos/import-marche", files={"file": ("m.json", v["fichiers"][-1])},
+                        follow_redirects=False)
+
+    assert premier.status_code == 200 and premier.json()["deja_enregistre"] is False, premier.text
+    assert rejoue.json()["deja_enregistre"] is True
+    assert copie.headers["location"].endswith("?deja=1"), "la copie de la caisse n'est pas reconnue"
+    assert len([s for s in pos.list_sessions() if s["lieu"] == lieu]) == 1

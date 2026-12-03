@@ -936,6 +936,12 @@ def _page_appairage(request: Request, qr_svg: str | None = None, adresse: str | 
         "reseau": selffarm_env.situation() == "reseau"})
 
 
+def fragment_d_appairage(jeton: str, masque: str) -> str:
+    """Ce que le QR ajoute à l'adresse de la caisse, et que `tryPairing` de mobile.js lit.
+    Les deux bouts sont confrontés par `test_appairage.py`, à travers la vraie caisse."""
+    return f"#a={jeton}.{masque}"
+
+
 @router.post("/pos/coffre/appairer", response_class=HTMLResponse)
 async def pos_coffre_frapper(request: Request):
     """Frappe LE jeton et dessine son QR dans la page : aucune adresse de QR, donc rien au journal."""
@@ -952,7 +958,7 @@ async def pos_coffre_frapper(request: Request):
     # Le jeton et le masque sont dans le FRAGMENT : le navigateur ne l'envoie jamais.
     adresse = f"http://{ips[0]['ip']}:{port}/pos/mobile"
     tampon = BytesIO()
-    segno.make(f"{adresse}#a={jeton}.{masque}", error="m").save(
+    segno.make(adresse + fragment_d_appairage(jeton, masque), error="m").save(
         tampon, kind="svg", scale=6, dark="#0a0f0d", light="#ffffff", border=2, xmldecl=False)
     return _page_appairage(request, tampon.getvalue().decode("utf-8"), adresse)
 
