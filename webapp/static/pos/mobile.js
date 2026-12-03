@@ -98,8 +98,8 @@ const app = {
   currentSession: null, // session locale active
   panier: {}, // produit_id → {qte, ...}
   payMode: null,
-  pcUrl: '',       // URL serveur PC SelfFarm (ex: http://192.168.1.10:8003)
-  pcStatus: 'unknown' // 'unknown' | 'connected' | 'disconnected' | 'not_configured'
+  pcUrl: '',       // l'origine qui a servi cette caisse : c'est le seul PC qui lui répond
+  pcStatus: 'unknown' // 'unknown' | 'connected' | 'disconnected'
 };
 
 // ============ UI helpers ============
@@ -155,12 +155,6 @@ function pcInjoignable(dot, label) {
 async function checkPCConnection() {
   const dot = document.getElementById('pcDot');
   const label = document.getElementById('pcLabel');
-  if (!app.pcUrl || !app.pcUrl.trim()) {
-    app.pcStatus = 'not_configured';
-    dot.style.background = '#666';
-    label.textContent = 'PC ?';
-    return;
-  }
   if (!navigator.onLine) {
     app.pcStatus = 'disconnected';
     dot.style.background = '#d4a056';
@@ -195,7 +189,6 @@ document.getElementById('pcStatusBtn').addEventListener('click', () => {
   toast('Vérification connexion PC…', 'info', 1500);
   checkPCConnection().then(() => {
     if (app.pcStatus === 'connected') toast('✓ PC SelfFarm joignable', 'info');
-    else if (app.pcStatus === 'not_configured') toast('Configure l\'URL du PC dans Réglages', 'warn', 3000);
     else toast(AIDE_PC_INJOIGNABLE, 'error', 9000);
   });
 });
@@ -904,13 +897,9 @@ function renderSettings() {
   content.innerHTML = `
     <div class="card">
       <h2>🖥 Connexion PC SelfFarm</h2>
-      <p>URL du PC sur ton réseau local. Le voyant en haut devient vert quand le PC répond.</p>
-      <div class="field">
-        <label>URL PC (ex: http://192.168.1.10:8003)</label>
-        <input type="url" id="pcUrlInput" placeholder="http://..." value="${escapeHtml(app.pcUrl)}">
-      </div>
-      <button class="btn" data-action="save-pc-url">Enregistrer + tester</button>
-      <button class="btn btn-ghost" style="margin-top:6px;" data-action="test-pc">Re-tester</button>
+      <p>Cette caisse parle au PC qui te l'a servie : <strong>${escapeHtml(app.pcUrl)}</strong>. Le voyant en haut devient vert quand il répond.</p>
+      <p style="color:var(--text-muted); font-size:12px;">Pour en changer, ouvre la caisse depuis l'adresse de l'autre PC.</p>
+      <button class="btn btn-ghost" data-action="test-pc">Re-tester</button>
     </div>
 
     <div class="card">
@@ -948,16 +937,6 @@ async function renderStats() {
     <div>Ventes totales : <strong>${ventes.length}</strong></div>
     <div>Cumul TTC : <strong style="color:var(--accent-200);">${fmtEur(totalTtc)}</strong></div>
   `;
-}
-
-async function savePCUrl() {
-  const v = document.getElementById('pcUrlInput').value.trim();
-  app.pcUrl = v;
-  await dbPut('settings', {key: 'pc_url', value: v});
-  toast('URL PC enregistrée — test en cours…', 'info', 1500);
-  await checkPCConnection();
-  if (app.pcStatus === 'connected') toast('✓ PC SelfFarm joignable', 'info');
-  else if (app.pcStatus !== 'not_configured') toast('PC injoignable — vérifie WiFi/URL', 'error', 3000);
 }
 
 async function handleCatalogImport(input) {
@@ -1105,8 +1084,9 @@ async function attendreConfirmation() {
     if (s && s.statut === 'ouverte') app.currentSession = s;
   }
 
-  // URL PC : charge depuis settings, ou auto-détecte l'origine actuelle si même-host
-  // Le PC est celui qui a servi cette page : il n'ouvre plus rien à une autre origine.
+  // Le PC est celui qui a servi cette page : il n'ouvre plus rien à une autre origine. Le
+  // réglage qui permettait d'en saisir une autre ne faisait plus rien, sinon annoncer une
+  // panne alors que le PC répondait (relevé par une relecture indépendante du lot 0.5.0).
   app.pcUrl = location.origin;
 
   // Appairage du coffre si le QR portait son fragment, ou reprise d'un appairage en attente
@@ -1147,7 +1127,6 @@ SF.action('export-session', (el) => exportSession(Number(el.dataset.id)));
 SF.action('export-fichier', (el) => exportFichierMarche(Number(el.dataset.id)));
 SF.action('sync-backup', () => syncBackup(true));
 SF.action('export-backup', (el) => exportBackup(el.dataset.sha));
-SF.action('save-pc-url', () => savePCUrl());
 SF.action('test-pc', () => checkPCConnection().then(() => toast('Test connexion lancé', 'info', 1500)));
 SF.action('catalog-import', (el) => handleCatalogImport(el));
 SF.action('pick-catalog', () => document.getElementById('fileCatalog').click());

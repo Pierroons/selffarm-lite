@@ -97,3 +97,15 @@ def test_l_ecran_du_coffre_montre_le_code_jusqu_a_la_confirmation(verdict):
     v = verdict["ecran"]
     assert "ABC DEF" in v["attente"] and "aucun autre" in v["attente"]
     assert "ABC DEF" not in v["apres"], "le code reste affiché après l'appairage"
+
+
+# ── Les réglages ne proposent plus d'adresse que rien ne lit ────────────────
+# Relevé par une relecture indépendante du lot 0.5.0 : le réglage « URL PC » enregistrait une
+# adresse que le démarrage écrasait par celle de la page, et une autre adresse ne pouvait plus
+# répondre ; la caisse annonçait alors « PC injoignable » alors que le PC répondait.
+
+def test_les_reglages_disent_quel_pc_repond_sans_champ_mort(verdict):
+    r = verdict["reglages"]
+    assert "http://pc.invalid:8003" in r, "les réglages ne disent plus quel PC répond"
+    # D'autres champs sont légitimes (l'import du catalogue) : c'est le champ d'adresse qui ne l'est plus.
+    assert 'type="url"' not in r and "pcUrlInput" not in r, "un champ d'adresse revient alors que rien ne le lit"

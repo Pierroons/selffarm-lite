@@ -40,7 +40,8 @@ function bac(reponses, {coffre = false, appareil = 'a1'} = {}) {
                                 classList: {add() {}, remove() {}},
                                 addEventListener: (type, fn) => { journal.boutons[id] = fn; }}),
     },
-    app: {pcUrl: 'http://pc.invalid:8003'},
+    app: {pcUrl: 'http://pc.invalid:8003', catalogue: [], visibility: {}},
+    APP_VERSION: '0.0.0-essai',
     toast: (message) => journal.toasts.push(message),
     setScreen: (nom) => { journal.ecrans.push(nom); ctx.app.currentScreen = nom; },
     escapeHtml: (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c])),
@@ -128,6 +129,12 @@ async function main() {
     await vm.runInContext("dbDelete('settings', 'appairage')", ctx);
     await vm.runInContext('renderCoffre()', ctx);
     v.ecran = {attente, apres: elements.content.innerHTML};
+  }
+  {
+    const {ctx, elements} = bac([202], {coffre: true});
+    vm.runInContext('renderStats = async () => {};', ctx);   // hors du sujet : la carte de connexion
+    vm.runInContext('renderSettings()', ctx);
+    v.reglages = (elements.content || {}).innerHTML || '';
   }
   console.log(JSON.stringify(v));
 }
