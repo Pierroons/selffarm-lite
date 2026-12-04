@@ -25,6 +25,7 @@ log = logging.getLogger("selffarm.routes.achats")
 try:
     from self_pa import comptes, reception, storage
     from self_pa.client import ErreurPlateforme, IdentifiantsAbsents
+    from self_pa.models import FactureRecue
     MODULE_OK = True
     RAISON_INDISPONIBLE = ""
 except ImportError as e:
@@ -54,7 +55,16 @@ def _decorer(ligne: dict) -> dict:
     ligne["avertissements"] = [
         a for a in ligne["anomalies"] if a.get("gravite") != "bloquant"
     ]
+    # Un avoir se valide sur cet écran : l'humain doit le lire comme tel, et savoir quelle
+    # facture il rectifie. Les deux relectures du lot 0.5.0 l'ont vu présenté comme une facture
+    # à payer, sous un sens d'écriture inverse de celui qui s'écrit.
+    try:
+        facture = FactureRecue.model_validate_json(ligne.get("facture_json") or "{}")
+        ligne["est_avoir"], ligne["facture_initiale"] = facture.est_avoir, facture.facture_initiale
+    except ValueError:
+        ligne["est_avoir"], ligne["facture_initiale"] = False, ""
     return ligne
+
 
 
 @router.get("", response_class=HTMLResponse)

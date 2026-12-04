@@ -379,7 +379,6 @@ def _texte_sql(texte: str) -> str:
 
 
 def _db_path() -> Path:
-
     return Path(os.environ.get("SELFFARM_COMPTA_DB", str(DEFAULT_DB_PATH)))
 
 
@@ -640,6 +639,32 @@ def peek_numero_facture(annee: int, prefix: str = "F") -> str:
     new_num = current + 1
     width = max(4, len(str(new_num)))
     return f"{prefix}-{annee}-{new_num:0{width}d}"
+
+
+def facture_emise(numero: str) -> dict | None:
+    """Une facture émise par SelfInvoice, retrouvée à son numéro : sa date, son total TTC et le
+    total TTC des avoirs déjà émis sur elle. None si ce numéro n'est pas celui d'une facture
+    émise ici — celui d'un avoir non plus. Une facture ventilée sur plusieurs comptes de vente
+    porte une écriture par compte, sous un même numéro de pièce."""
+    init_db()
+    with _conn() as c:
+        lignes = c.execute(
+            "SELECT date_operation, montant_ttc FROM ecritures_comptables "
+            "WHERE source_module = 'self_invoice' AND numero_piece = ? AND compte_debit = '411'",
+            (numero,),
+        ).fetchall()
+        if not lignes:
+            return None
+        avoirs = c.execute(
+            "SELECT montant_ttc FROM ecritures_comptables WHERE source_module = 'self_invoice' "
+            "AND compte_credit = '411' AND json_extract(metadata_json, '$.facture_initiale') = ?",
+            (numero,),
+        ).fetchall()
+    return {
+        "date": date.fromisoformat(min(l["date_operation"] for l in lignes)[:10]),
+        "ttc": sum((Decimal(str(l["montant_ttc"])) for l in lignes), Decimal(0)),
+        "avoirs_ttc": sum((Decimal(str(a["montant_ttc"])) for a in avoirs), Decimal(0)),
+    }
 
 
 def find_ecriture_by_source(source_module: str, source_id: str) -> dict | None:

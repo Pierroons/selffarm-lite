@@ -12,7 +12,7 @@ applicatif qui repose sur les 3 piliers » (identité / droit / sécurité).
 | Module | Objet | État |
 |---|---|:---:|
 | [`self-agri-book`](modules/self_agri_book) | hub compta central — journal, bilan, compte de résultat, export FEC | disponible |
-| [`self-invoice`](webapp/routes/invoice.py) | factures Factur-X pour trois régimes : franchise, micro-BA, réel | disponible |
+| [`self-invoice`](webapp/routes/invoice.py) | factures et avoirs en PDF pour trois régimes : franchise, micro-BA, réel (Factur-X prévu) | disponible |
 | [`self-pos`](modules/self_pos) | caisse de marché sur PC et mobile hors ligne, à l'unité ou au poids, reportée au hub compta | disponible |
 | [`self-pa`](modules/self_pa) | factures fournisseurs reçues par plateforme agréée, contrôlées, imputées après validation | disponible |
 | [`self-dnja`](modules/self_dnja) | prévisionnel DNJA sur quatre ans et dossier PDF pour la CDOA | disponible |
@@ -56,7 +56,8 @@ le bilan, le compte de résultat et le FEC DGFIP.
 
 - **Plan comptable** : PCG Agricole officiel 2026 (ANC + arrêté 1986 + règlement ANC 2019-01)
 - **Export FEC** : conforme art. L47 A-I LPF + BOI-CF-IOR-60-40-10 (18 colonnes tab-separated)
-- **Factur-X** : PDF/A-3 + XML CII, profils BASIC / EN16931 / EXTENDED (obligatoire sept 2026-2028)
+- **Factur-X** : prévu, pas encore produit — une facture sort en PDF simple, sans données XML
+  embarquées ni format PDF/A-3. La réception (`self-pa`) lit, elle, le XML des factures reçues
 - **Multi-régime** : franchise TVA (art. 293 B CGI), micro-BA, réel simplifié/normal
 - **TVA agricole** : taux 5,5 % / 10 % / 20 %
 - **Validation équilibre D/C** : Pydantic model validator (refus d'insertion sinon)
@@ -141,12 +142,12 @@ lancement, et il refuse de démarrer une écoute ouverte au réseau sans elle.
 | `/dnja` | Simulateur prévisionnel + scénarios + éditeur + compare + PDF CDOA |
 | `/aides` | Catalogue d'aides filtrable HTMX |
 | `/parcelles` | Cartographie IGN + recherche parcelles cadastre |
-| `/invoice` | Générateur Factur-X démo live (3 régimes) |
+| `/invoice` | Factures et avoirs en PDF (3 régimes), démonstration comprise |
 | `/compta` | Hub compta — journal + boutons démo multi-sources |
 | `/compta/resultat` | Compte de résultat live (produits vs charges) |
 | `/compta/bilan` | Bilan comptable — actif ↔ passif équilibré |
 | `/compta/export-fec` | Export FEC DGFIP conforme (18 colonnes) |
-| `/compta/facture-du-journal` | PDF Factur-X consolidé depuis les ventes 411/701 du journal |
+| `/compta/facture-du-journal` | PDF consolidé depuis les ventes 411/701 du journal |
 | `/backup` | Sauvegarde & restauration ZIP (local, disque externe, planifiée) |
 | `/docs` | Swagger UI auto-généré (21+ endpoints documentés) |
 
@@ -158,7 +159,7 @@ lancement, et il refuse de démarrer une écoute ouverte au réseau sans elle.
 - **Sources primaires** uniquement (Légifrance, BOFiP, service-public,
   mesdemarches.agriculture, FranceAgriMer, MSA, portails régionaux) — jamais
   de blog ni site marchand comme autorité
-- **Factur-X natif 2026** là où c'est pertinent
+- **Factur-X** visé là où c'est pertinent : la réception le lit, l'émission le produira
 - **Hub central** : une seule table vérité, zéro double saisie, dédup garantie
 - **Versioning + logging obligatoires** par convention MySelf
 
@@ -171,9 +172,9 @@ lancement, et il refuse de démarrer une écoute ouverte au réseau sans elle.
 | Validation données | Pydantic v2 (+ `model_validator` pour équilibre D/C) |
 | BDD | SQLite local (1 fichier par utilisateur) |
 | Front | HTML + htmx (server-rendered, pas de SPA) + Tailwind CSS compilé en local |
-| PDF | WeasyPrint (HTML → PDF/A-3) |
+| PDF | WeasyPrint (HTML → PDF) |
 | Parser banque | pdfplumber (reconstruction depuis `extract_words()` X/Y) |
-| Factur-X | XML CII EN16931 + PDF/A-3 embedded |
+| Factur-X | lu à la réception (XML CII) ; émission prévue |
 | Tests | pytest + pytest-cov |
 | Lint | ruff |
 | CI | GitHub Actions (lint + tests + validation YAML) |

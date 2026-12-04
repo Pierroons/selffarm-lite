@@ -231,3 +231,31 @@ async def test_le_compte_de_charge_choisi_est_celui_utilise(base_isolee):
 
     assert ligne["compte_debit"] == "6132"
     assert ligne["source_id"].endswith("#6132")
+
+
+# ---------------- l'avoir reçu, confronté à ce qui a été reçu ----------------
+
+def _avoir_de_la_plateforme(reference: str) -> dict:
+    charge = en_invoice(numero="AV-2026-0007")
+    charge["type_code"] = "381"
+    charge["preceding_invoice_reference"] = reference
+    return charge
+
+
+@asynchrone
+async def test_un_avoir_sur_une_facture_recue_est_propose(base_isolee):
+    async with plateforme({1: en_invoice(numero="FA-2026-0101"),
+                           2: _avoir_de_la_plateforme("FA-2026-0101")}) as pa:
+        await reception.recuperer_nouvelles(pa)
+    assert storage.obtenir("552100554:AV-2026-0007")["statut"] == "proposee"
+
+
+@asynchrone
+async def test_un_avoir_sur_une_facture_jamais_recue_est_bloque(base_isolee):
+    """La réception confronte la référence à ce qu'elle a reçu : un avoir sur une facture
+    inconnue était proposé (mesuré par les deux relectures du lot 0.5.0)."""
+    async with plateforme({2: _avoir_de_la_plateforme("FA-2026-9999")}) as pa:
+        rapport = await reception.recuperer_nouvelles(pa)
+    cle = "552100554:AV-2026-0007"
+    assert cle in rapport.bloquees
+    assert "avoir_initiale_inconnue" in storage.obtenir(cle)["anomalies_json"]

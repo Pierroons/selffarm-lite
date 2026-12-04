@@ -235,8 +235,8 @@ async def compta_generer_vente(request: Request):
     """Génère une vente rapide (411/701) — saisie manuelle compta, sans PDF.
 
     Cas d'usage : vente directe au marché, AMAP, livraison cash, etc.
-    Pas de PDF Factur-X généré, juste une ligne de journal. Pour une vraie
-    facture avec PDF + XML, passer par /invoice.
+    Pas de PDF généré, juste une ligne de journal. Pour une facture en PDF,
+    passer par /invoice.
     """
     if not STORAGE_OK:
         return JSONResponse({"error": "storage KO"}, status_code=503)
@@ -444,10 +444,13 @@ async def compta_resultat(request: Request):
         p["label"] = _enrich_libelle_compte(p["compte"])
     for c in data["charges"]:
         c["label"] = _enrich_libelle_compte(c["compte"])
+    # « Aucune opération » se dit sur le journal, pas sur les soldes : une facture et son avoir
+    # total se soldent à zéro, et la page affirmait un journal vide qui portait deux écritures.
     return templates.TemplateResponse(
         request, "compta/resultat.html",
-        {"version": __version__, "data": data},
+        {"version": __version__, "data": data, "nb_ecritures": stats_globales()["nb_ecritures"]},
     )
+
 
 
 @router.get("/bilan", response_class=HTMLResponse)
@@ -533,10 +536,10 @@ async def compta_export_fec(siren: str = "000000000"):
 
 @router.get("/facture-du-journal")
 async def compta_facture_du_journal(limit: int = 8):
-    """Génère une facture Factur-X **à partir des ventes du journal compta**.
+    """Génère une facture PDF **à partir des ventes du journal compta**.
 
     Prend les N dernières écritures de vente (compte_debit=411 ET compte_credit=701)
-    et les consolide en une seule facture PDF/A-3. Les lignes de la facture = écritures
+    et les consolide en une seule facture PDF. Les lignes de la facture = écritures
     du journal. Plus de lignes random : la source de vérité est le hub compta.
     """
     if not STORAGE_OK:
@@ -571,13 +574,13 @@ async def compta_facture_du_journal(limit: int = 8):
             <div class="warn">
               <strong>Rappel métier :</strong> une vente directe anonyme (marché, AMAP, livraison cash à des particuliers)
               n'est <strong>pas facturable</strong> — il n'y a pas de client identifié avec SIRET à qui adresser une facture.
-              Elle reste dans le journal comptable mais ne remonte pas dans la facture Factur-X consolidée.
+              Elle reste dans le journal comptable mais ne remonte pas dans la facture consolidée.
             </div>
             <p>Pour alimenter une facture, ajoute au moins :</p>
             <ul>
               <li><a href="/compta">/compta</a> — "💰 Ajouter une vente rapide" plusieurs fois jusqu'à tirer une vente
               <strong>B2B</strong> (Herboristerie, Biocoop, Savonnerie, Jardinerie, SARL...)</li>
-              <li><a href="/invoice">/invoice</a> — génère une facture Factur-X (B2B avec SIRET client)</li>
+              <li><a href="/invoice">/invoice</a> — génère une facture PDF (B2B avec SIRET client)</li>
             </ul>
             <p>Puis reviens ici : <a href="/compta/facture-du-journal">/compta/facture-du-journal</a></p>
             </body></html>
@@ -832,14 +835,14 @@ def _json_or_redirect(request: Request, payload: dict):
                     f"✅ Vente <strong>B2B facturable</strong> — <strong>Écriture #{payload['ecriture_id']}</strong> "
                     f"<code class='text-green-400'>411</code>/<code class='text-green-400'>701</code> — "
                     f"{payload['montant_ttc']} € — <em>{payload['libelle']}</em> "
-                    f"(client : <strong>{payload['client']}</strong>) — alimentera la facture Factur-X du journal."
+                    f"(client : <strong>{payload['client']}</strong>) — alimentera la facture du journal."
                 )
             else:
                 msg = (
                     f"ℹ️ Vente directe <strong>B2C (non-facturable)</strong> — <strong>Écriture #{payload['ecriture_id']}</strong> "
                     f"<code class='text-green-400'>411</code>/<code class='text-green-400'>701</code> — "
                     f"{payload['montant_ttc']} € — <em>{payload['libelle']}</em>. "
-                    f"<strong>N'alimentera PAS</strong> la facture Factur-X (pas de client identifié)."
+                    f"<strong>N'alimentera PAS</strong> la facture du journal (pas de client identifié)."
                 )
         elif payload.get("action") == "achat_créé":
             msg = (

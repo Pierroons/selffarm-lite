@@ -28,8 +28,8 @@
       "dossier": "webapp/routes/invoice.py",
       "version": null,
       "resume": {
-        "fr": "factures Factur-X pour trois régimes : franchise, micro-BA, réel",
-        "en": "Factur-X invoices for three French tax regimes: franchise, micro-BA, réel"
+        "fr": "factures et avoirs en PDF pour trois régimes : franchise, micro-BA, réel (Factur-X prévu)",
+        "en": "PDF invoices and credit notes for three French tax regimes: franchise, micro-BA, réel (Factur-X planned)"
       },
       "statut": {
         "fr": "disponible",

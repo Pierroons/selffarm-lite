@@ -11,7 +11,7 @@ Tous les flux suivants alimentent le hub via auto-écritures :
 
 | Module source | Comptes débités / crédités | Action |
 |---------------|---------------------------|--------|
-| `self_invoice` | 411 / 701 | Génération facture Factur-X → écriture auto de vente |
+| `self_invoice` | 411 / 701 | Génération facture PDF → écriture auto de vente |
 | `self_compta_manuel` | 411 / 701 | Saisie vente rapide (B2B facturable, B2C non-facturable) |
 | `self_achats` | 6011-6062-613.../401 | Achat fournisseur (semences, carburant, assurance…) |
 | `self_banking` | 512 / 411, 6xxx/401, 6271/512 | Import relevé bancaire → lettrage auto, prélèvements, frais |
@@ -56,7 +56,7 @@ from self_agri_book.storage import (
 | `GET /compta/resultat` | Compte de résultat — produits vs charges → résultat net |
 | `GET /compta/bilan` | Bilan comptable — actif ↔ passif + résultat injecté en capitaux propres |
 | `GET /compta/export-fec` | Fichier FEC tab-separated 18 colonnes (nom : `<siren>FEC<YYYYMMDD>.txt`) |
-| `GET /compta/facture-du-journal` | PDF Factur-X consolidant les ventes B2B 411/701 du journal |
+| `GET /compta/facture-du-journal` | PDF consolidant les ventes B2B 411/701 du journal |
 | `POST /compta/generer-vente` | Ajoute vente rapide aléatoire (B2B ou B2C) |
 | `POST /compta/generer-achat` | Ajoute achat aléatoire (charges 6xxx/401) |
 | `POST /compta/importer-releve` | Simule import relevé banque (self_banking) : lettrage auto + prélèvements + frais |

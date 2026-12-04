@@ -93,7 +93,7 @@ async def recuperer_nouvelles(client: ClientPA | None = None) -> RapportReceptio
                 except ErreurPlateforme as e:
                     log.warning("Facture %s : PDF indisponible (%s)", identifiant, e)
 
-                imputation = analyser(facture)
+                imputation = analyser(facture, storage.facture_du_fournisseur)
                 cle, creee = storage.enregistrer(
                     facture,
                     imputation,
@@ -137,7 +137,7 @@ def valider(cle_metier: str, compte_charge: str) -> int:
         )
 
     facture = _relire(enregistree)
-    imputation = proposer(facture, compte_charge)
+    imputation = proposer(facture, compte_charge, storage.facture_du_fournisseur)
     if not imputation.proposable:
         raise ValueError(
             f"Facture {cle_metier!r} : "

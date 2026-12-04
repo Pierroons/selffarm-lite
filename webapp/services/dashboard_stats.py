@@ -77,12 +77,17 @@ def _ecritures_par_mois(saison: int) -> dict[str, list[float]]:
             montant = float(r["montant_ttc"] or 0)
             cc = (r["compte_credit"] or "")
             cd = (r["compte_debit"] or "")
-            # Classe 7 en crédit = produit → recette
+            # Le sens que lit le compte de résultat (`resultat_data`) : classe 7 crédit − débit,
+            # classe 6 débit − crédit. Un avoir émis débite un compte 7, un avoir reçu crédite un
+            # compte 6 : ne compter que le sens habituel affichait la vente annulée en recette.
             if cc.startswith("7"):
                 recettes[mois_idx] += montant
-            # Classe 6 en débit = charge
-            elif cd.startswith("6"):
+            if cd.startswith("7"):
+                recettes[mois_idx] -= montant
+            if cd.startswith("6"):
                 charges[mois_idx] += montant
+            if cc.startswith("6"):
+                charges[mois_idx] -= montant
         except (ValueError, TypeError, KeyError):
             continue
     return {"recettes": recettes, "charges": charges}
@@ -172,7 +177,13 @@ def _dernieres_ecritures(limit: int = 5) -> list[dict[str, Any]]:
         except (ValueError, TypeError):
             montant = 0.0
         cc = (r["compte_credit"] or "")
-        est_recette = cc.startswith(("7", "411"))
+        cd = (r["compte_debit"] or "")
+        if cd.startswith("7"):        # avoir émis : la vente diminue
+            est_recette = False
+        elif cc.startswith("6"):      # avoir reçu : la charge diminue
+            est_recette = True
+        else:
+            est_recette = cc.startswith(("7", "411"))
         d_iso = r["date_operation"] or ""
         date_short = f"{d_iso[8:10]}/{d_iso[5:7]}" if len(d_iso) >= 10 else d_iso
         src = (r["source_module"] or "manuel").lower()
@@ -206,13 +217,15 @@ def _nb_ecritures_saison(saison: int) -> int:
 
 
 def _nb_factures_emises_saison(saison: int) -> int:
-    """Compte des écritures issues du module self_invoice cette saison."""
+    """Les factures émises cette saison, avoirs exclus. Une facture ventilée sur plusieurs
+    comptes de vente porte une écriture par compte, sous un même numéro de pièce."""
     init_db()
     with _conn() as c:
         row = c.execute(
             """
-            SELECT COUNT(*) AS n FROM ecritures_comptables
+            SELECT COUNT(DISTINCT numero_piece) AS n FROM ecritures_comptables
             WHERE source_module = 'self_invoice'
+              AND compte_debit NOT LIKE '7%'
               AND strftime('%Y', date_operation) = ?
             """,
             (str(saison),),

@@ -32,6 +32,7 @@ comme pour un document de type 380 aux montants négatifs.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from decimal import Decimal
 from enum import StrEnum
 
@@ -100,9 +101,43 @@ class Imputation(BaseModel):
         return not any(a.gravite is Gravite.BLOQUANT for a in self.anomalies)
 
 
-def controler(facture: FactureRecue) -> list[Anomalie]:
-    """Vérifie l'arithmétique de la facture. Liste vide = rien à signaler."""
+# Les types de document que l'imputation sait lire (UNTDID 1001). Un autre code — avoir d'une
+# autre forme, facture d'acompte, autofacturation — n'est pas deviné : écrit comme un achat, un
+# avoir de 120 € doublait la charge au lieu de l'annuler (mesuré par les deux relectures du lot
+# 0.5.0 sur 261, 262, 396 et 503). Un code absent reste lu comme avant, par le signe du total.
+TYPES_LUS = {"": "type absent", "380": "facture", "381": "avoir"}
+
+# Retrouve une facture déjà reçue d'un fournisseur : (SIREN, numéro) → sa ligne enregistrée.
+Retrouver = Callable[[str, str], "dict | None"]
+
+
+def controler(facture: FactureRecue, retrouver: Retrouver | None = None) -> list[Anomalie]:
+    """Vérifie l'arithmétique de la facture. Liste vide = rien à signaler.
+
+    `retrouver`, que la réception fournit, confronte un avoir à la facture qu'il cite. Sans lui
+    — un contrôle hors de toute base —, seule la présence de la référence est vérifiée."""
     anomalies: list[Anomalie] = []
+
+    type_code = facture.type_code.strip()
+    if type_code not in TYPES_LUS:
+        anomalies.append(
+            Anomalie(
+                code="type_non_lu",
+                message=f"Document de type {type_code} (UNTDID 1001) : SelfFarm ne lit que les "
+                        "factures (380) et les avoirs (381). À rapprocher à la main — un avoir "
+                        "d'une autre forme serait sinon compté comme un achat.",
+            )
+        )
+
+    montants = [m for m in (facture.total_ht, facture.total_tva, facture.total_ttc) if m]
+    if any(m > 0 for m in montants) and any(m < 0 for m in montants):
+        anomalies.append(
+            Anomalie(
+                code="signes_meles",
+                message=f"Montants de signes mêlés (HT {facture.total_ht}, TVA {facture.total_tva}, "
+                        f"TTC {facture.total_ttc}) : le document se contredit. À rapprocher à la main.",
+            )
+        )
 
     # --- Identité : sans ces trois champs, aucune écriture n'est possible ---
     if not facture.numero:
@@ -146,6 +181,8 @@ def controler(facture: FactureRecue) -> list[Anomalie]:
                         "sans lui, l'écriture ne dit pas ce qu'elle annule.",
             )
         )
+    elif facture.est_avoir and retrouver is not None:
+        anomalies.extend(_confronter_a_l_initiale(facture, retrouver))
 
     # --- BR-CO-15 : TTC = HT + TVA, au centime près ---
     if ht is not None and ttc is not None:
@@ -215,7 +252,36 @@ def controler(facture: FactureRecue) -> list[Anomalie]:
     return anomalies
 
 
-def analyser(facture: FactureRecue) -> Imputation:
+def _confronter_a_l_initiale(facture: FactureRecue, retrouver: Retrouver) -> list[Anomalie]:
+    """La référence d'un avoir ne vaut que si elle désigne une facture reçue de ce fournisseur,
+    qui n'est pas elle-même un avoir, et que l'avoir ne dépasse pas. Mesuré par les deux
+    relectures du lot 0.5.0 : un avoir de 120 000 € sur une facture de 120 € était proposé."""
+    numero = facture.facture_initiale.strip()
+    initiale = retrouver(facture.emetteur.siren, numero)
+    if initiale is None:
+        return [Anomalie(code="avoir_initiale_inconnue",
+                         message=f"Avoir sur la facture {numero}, qui n'a pas été reçue ici de ce "
+                                 "fournisseur. À rapprocher à la main.")]
+    try:
+        donnees = FactureRecue.model_validate_json(initiale.get("facture_json") or "{}")
+    except ValueError:
+        donnees = None
+    if donnees is not None and donnees.est_avoir:
+        return [Anomalie(code="avoir_sur_un_avoir",
+                         message=f"Le document cité, {numero}, est lui-même un avoir. À rapprocher "
+                                 "à la main.")]
+    try:
+        plafond = abs(Decimal(str(initiale.get("montant_ttc"))))
+    except (ArithmeticError, ValueError):
+        return []
+    if facture.total_ttc is not None and abs(facture.total_ttc) > plafond:
+        return [Anomalie(code="avoir_superieur_a_l_initiale",
+                         message=f"Avoir de {abs(facture.total_ttc)} sur une facture de {plafond} : "
+                                 "il la dépasse. À rapprocher à la main.")]
+    return []
+
+
+def analyser(facture: FactureRecue, retrouver: Retrouver | None = None) -> Imputation:
     """Contrôle seul, sans écriture — l'état d'une facture à sa réception.
 
     Le compte de charge n'est pas connu au moment où la facture arrive : il se
@@ -223,10 +289,11 @@ def analyser(facture: FactureRecue) -> Imputation:
     le verdict arithmétique et rien d'autre, ce qui suffit à décider si la
     facture peut être présentée pour imputation ou doit être signalée.
     """
-    return Imputation(anomalies=controler(facture))
+    return Imputation(anomalies=controler(facture, retrouver))
 
 
-def proposer(facture: FactureRecue, compte_charge: str) -> Imputation:
+def proposer(facture: FactureRecue, compte_charge: str,
+             retrouver: Retrouver | None = None) -> Imputation:
     """Facture reçue → écriture d'achat proposée.
 
     `compte_charge` n'a pas de valeur par défaut, et c'est voulu : deviner un
@@ -243,7 +310,7 @@ def proposer(facture: FactureRecue, compte_charge: str) -> Imputation:
     facture d'origine, sans quoi l'avoir irait diminuer une autre charge que celle
     qu'il rectifie.
     """
-    anomalies = controler(facture)
+    anomalies = controler(facture, retrouver)
     imputation = Imputation(anomalies=anomalies)
 
     if not imputation.proposable:

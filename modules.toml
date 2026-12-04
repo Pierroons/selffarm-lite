@@ -23,8 +23,8 @@ id = "self_invoice"
 nom = "self-invoice"
 dossier = "webapp/routes/invoice.py"
 catalogue = "invoice"
-resume.fr = "factures Factur-X pour trois régimes : franchise, micro-BA, réel"
-resume.en = "Factur-X invoices for three French tax regimes: franchise, micro-BA, réel"
+resume.fr = "factures et avoirs en PDF pour trois régimes : franchise, micro-BA, réel (Factur-X prévu)"
+resume.en = "PDF invoices and credit notes for three French tax regimes: franchise, micro-BA, réel (Factur-X planned)"
 
 [[module]]
 id = "self_pos"

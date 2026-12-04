@@ -156,6 +156,17 @@ def obtenir(cle_metier: str) -> dict | None:
     return dict(ligne) if ligne else None
 
 
+def facture_du_fournisseur(siren: str, numero: str) -> dict | None:
+    """Une facture reçue de ce fournisseur sous ce numéro, telle qu'elle est enregistrée."""
+    _ensure_schema()
+    with _conn() as c:
+        ligne = c.execute(
+            "SELECT * FROM facture_recue WHERE siren_emetteur = ? AND numero_facture = ?",
+            (siren, numero),
+        ).fetchone()
+    return dict(ligne) if ligne else None
+
+
 def lister(statut: str | None = None) -> list[dict]:
     """Factures reçues, les plus récentes d'abord."""
     _ensure_schema()

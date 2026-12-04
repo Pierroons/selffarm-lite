@@ -180,7 +180,6 @@ async function contrat(entree) {
     ctx.getOrCreateDeviceUUID = async () => 'dev-contrat-essai';
     // Une date du jour : le PC refuse un marché daté hors de ses bornes.
     const session = {local_id: 1, date_marche: new Date().toISOString().slice(0, 10), lieu: entree.depot.lieu,
-
                      started_at: '2026-11-02T06:30:00.000Z', statut: 'ouverte'};
     const ventes = [{offline_uuid: 'mob-contrat-1', session_local_id: 1, lignes: [], total_ttc: 9,
                      mode_paiement: 'especes', created_at: '2026-11-02T08:00:00.000Z'}];
@@ -193,7 +192,6 @@ async function contrat(entree) {
     ctx.dbGet = async (_, k) => store[k];
     ctx.dbGetAll = async (nom) => (nom === 'ventes' ? ventes : nom === 'chargement' ? chargement : gardes[nom] || []);
     ctx.dbPut = async (nom, v) => { if (gardes[nom]) gardes[nom].push(v); };
-
     out.depots = [];
     const fetchFaux = ctx.fetch;
     ctx.fetch = async (url, opts) => {

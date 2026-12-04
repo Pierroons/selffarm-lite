@@ -783,7 +783,6 @@ async function exportSession(localId) {
     ventes: ventes.map(v => ({offline_uuid: v.offline_uuid, lignes: v.lignes, total_ttc: v.total_ttc, mode_paiement: v.mode_paiement, client_libelle: v.client_libelle, created_at: v.created_at})),
     residus
   };
-
   const blob = new Blob([JSON.stringify(exportData, null, 2)], {type: 'application/json'});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

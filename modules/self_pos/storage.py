@@ -304,7 +304,6 @@ def identifiants_des_ventes(session_id: int) -> set[str]:
 
 
 def delete_session(session_id: int) -> None:
-
     """Retire une session et tout ce qui s'y rattache. Sert à défaire un import refusé."""
     init_db()
     with _conn() as c:

@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 from self_pa.imputation import Gravite, controler, proposer
 from self_pa.models import (
     FactureRecue,
@@ -310,3 +312,63 @@ def test_un_avoir_ventile_garde_le_controle_par_taux():
     f = avoir(ventilation=True)   # ventilation de la fabrique : 1000 HT, 200 de TVA
 
     assert "ventilation_tva_incoherente" in codes(controler(f))
+
+
+# ---------------- ce que l'imputation refuse de deviner ----------------
+# Mesuré par les deux relectures du lot 0.5.0 : des avoirs de type 261, 262, 396 et 503, aux
+# montants positifs et référencés, étaient proposés comme des achats ; un avoir aux signes mêlés
+# s'écrivait avec HT + TVA ≠ TTC ; un avoir sur une facture jamais reçue, sur un autre avoir, ou
+# cent fois plus grand que sa facture était proposé.
+
+def _codes(anomalies) -> set[str]:
+    return {a.code for a in anomalies}
+
+
+@pytest.mark.parametrize("code", ["261", "262", "396", "503", "386", "389"])
+def test_un_type_de_document_non_lu_bloque_au_lieu_de_devenir_un_achat(code):
+    f = avoir(type_code=code)
+    assert "type_non_lu" in _codes(controler(f))
+    assert proposer(f, "6012").lignes == []
+
+
+@pytest.mark.parametrize("code", ["", "380", "381"])
+def test_les_types_lus_ne_sont_pas_signales(code):
+    assert "type_non_lu" not in _codes(controler(avoir(type_code=code)))
+
+
+def test_un_document_aux_signes_meles_bloque():
+    meles = avoir(ht="100.00", tva="-20.00", ttc="80.00")
+    assert "signes_meles" in _codes(controler(meles))
+    assert proposer(meles, "6012").lignes == []
+    assert "signes_meles" not in _codes(controler(avoir()))
+
+
+def _recue(ttc="1200.00", type_code="380") -> dict:
+    """Une facture d'origine telle que la réception l'a enregistrée."""
+    origine = facture(numero="FA-2026-0101", ttc=ttc, ht=None, tva=None, type_code=type_code)
+    return {"montant_ttc": ttc, "facture_json": origine.model_dump_json()}
+
+
+@pytest.mark.parametrize("trouvee, code", [
+    (None, "avoir_initiale_inconnue"),
+    (_recue(type_code="381"), "avoir_sur_un_avoir"),
+    (_recue(ttc="100.00"), "avoir_superieur_a_l_initiale"),
+])
+def test_un_avoir_est_confronte_a_la_facture_qu_il_cite(trouvee, code):
+    demandes = []
+
+    def retrouver(siren, numero):
+        demandes.append((siren, numero))
+        return trouvee
+
+    f = avoir()
+    assert code in _codes(controler(f, retrouver))
+    assert demandes == [("552100554", "FA-2026-0101")]
+    assert proposer(f, "6012", retrouver).lignes == []
+
+
+def test_un_avoir_sur_une_facture_recue_qui_le_couvre_est_propose():
+    """Le témoin : sans lui, refuser tout avoir passerait les bancs précédents."""
+    f = avoir()
+    assert controler(f, lambda *_: _recue()) == []
+    assert proposer(f, "6012", lambda *_: _recue()).lignes

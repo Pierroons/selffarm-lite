@@ -51,7 +51,6 @@ def test_une_migration_qui_echoue_a_mi_chemin_ne_laisse_ni_colonne_ni_inscriptio
     cassee = [(1, "ajoute_puis_casse", ("ALTER TABLE essai ADD COLUMN neuve TEXT;\n"
                                         "INSERT INTO table_absente VALUES (1);"))]
 
-
     with pytest.raises(sqlite3.OperationalError):
         storage._apply_migrations("essai", cassee, conn)
 

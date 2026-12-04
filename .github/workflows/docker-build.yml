@@ -67,7 +67,7 @@ jobs:
             type=sha,prefix=sha-,format=short
           labels: |
             org.opencontainers.image.title=SelfFarm-Lite
-            org.opencontainers.image.description=Étage applicatif agricole MySelf — DNJA, Factur-X, compta, parcelles IGN
+            org.opencontainers.image.description=Étage applicatif agricole MySelf — DNJA, factures, compta, parcelles IGN
             org.opencontainers.image.vendor=MySelf
             org.opencontainers.image.licenses=AGPL-3.0-or-later
 

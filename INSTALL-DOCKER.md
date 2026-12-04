@@ -55,7 +55,7 @@ Au bout de ~30 secondes (le temps de télécharger l'image, ~250 Mo), l'app est 
 
 ### Ce qui est dispo dès le boot
 - Hub compta avec écritures de démo
-- Générateur Factur-X PDF/A-3
+- Générateur de factures PDF
 - Module DNJA prévisionnel
 - Catalogue des aides JA
 - Cartographie parcelles IGN multi-commune

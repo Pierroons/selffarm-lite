@@ -209,3 +209,35 @@ def test_sans_identifiants_le_message_ne_parle_pas_de_panne(client, monkeypatch)
 
     assert "Plateforme non configurée" in r.text
     assert "injoignable" not in r.text
+
+
+# ---------------- un avoir se lit comme un avoir ----------------
+# Mesuré par les deux relectures du lot 0.5.0 : un avoir en attente s'affichait comme une
+# facture à payer, sans la facture qu'il rectifie, sous « débit du compte choisi, crédit 401 ».
+
+def test_un_avoir_en_attente_se_presente_comme_tel(client):
+    deposer(numero="FA-2026-0101")
+    avoir = FactureRecue(
+        numero="AV-2026-0007", date_facture=date(2026, 9, 10), type_code="381",
+        facture_initiale="FA-2026-0101",
+        emetteur=PartieFacture(nom="Outillage Pro Distribution", siren="552100554"),
+        total_ht=Decimal("100.00"), total_tva=Decimal("20.00"), total_ttc=Decimal("120.00"),
+    )
+    storage.enregistrer(avoir, analyser(avoir, storage.facture_du_fournisseur),
+                        canal=CanalReception.PLATEFORME, provider_invoice_id=2, hash_fichier="b" * 64)
+
+    page = client.get("/achats").text
+    cartes = [c for c in page.split('<div class="card"') if "AV-2026-0007" in c]
+    assert len(cartes) == 1, f"{len(cartes)} carte(s) portent l'avoir"
+    bloc = cartes[0]
+
+    assert "AVOIR" in bloc and "Avoir sur la facture FA-2026-0101" in bloc
+    assert "débit 401 Fournisseurs, crédit du compte choisi" in bloc
+    assert "débit du compte choisi, crédit 401" not in bloc
+
+
+def test_une_facture_ne_se_presente_pas_comme_un_avoir(client):
+    """Le témoin : une page qui marquerait tout « AVOIR » passerait le banc précédent."""
+    deposer()
+    page = client.get("/achats").text
+    assert "AVOIR" not in page and "débit du compte choisi, crédit 401" in page

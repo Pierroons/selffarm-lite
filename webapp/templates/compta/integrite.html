@@ -131,8 +131,8 @@
   <h3 style="font-size: 12.5px; font-weight: 600; color: var(--text-primary); margin-bottom: 8px;">Comment ça marche</h3>
   <div style="line-height: 1.7;">
     <strong style="color: var(--text-primary);">Chaîne cryptographique</strong> · chaque écriture stocke <code style="font-size: 10.5px;">hash_data</code> = SHA256 du payload canonical JSON, et <code style="font-size: 10.5px;">hash_previous</code> = hash de la précédente. Modifier 1 écriture passée → casse toute la suite, détecté en O(n).<br>
-    <strong style="color: var(--text-primary);">Verrouillage</strong> · une facture émise via SelfInvoice est <code style="font-size: 10.5px;">locked=1</code> immédiatement. Pour annuler : avoir (compte 709), pas de modification.<br>
-    <strong style="color: var(--text-primary);">Hash PDF</strong> · le SHA256 du PDF Factur-X émis est stocké → preuve qu'aucune version postérieure ne peut prétendre être la facture originale.<br>
+    <strong style="color: var(--text-primary);">Verrouillage</strong> · une facture émise via SelfInvoice est <code style="font-size: 10.5px;">locked=1</code> immédiatement. Pour annuler : un avoir, qui retourne l'écriture, jamais une modification.<br>
+    <strong style="color: var(--text-primary);">Hash PDF</strong> · le SHA256 du PDF émis est stocké → preuve qu'aucune version postérieure ne peut prétendre être la facture originale.<br>
     <strong style="color: var(--text-primary);">Audit log append-only</strong> · triggers SQLite refusent UPDATE et DELETE sur cette table → aucune action passée ne peut être effacée.
   </div>
   <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-subtle); font-size: 10.5px; color: var(--text-muted);">

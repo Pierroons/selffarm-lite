@@ -11,7 +11,7 @@
   <h1 style="font-size: 26px; font-weight: 600; color: var(--text-primary); letter-spacing: -0.02em; margin-bottom: 6px;">{{ titre }}</h1>
   <p style="font-size: 13.5px; color: var(--text-secondary); max-width: 760px; line-height: 1.55;">
     {% if type_saisie == 'vente' %}
-      Vente directe, marché, AMAP, livraison. Pour une facture avec PDF et XML Factur-X, passe plutôt par <a href="/invoice" style="color: var(--forest-500);">SelfInvoice</a>.
+      Vente directe, marché, AMAP, livraison. Pour une facture en PDF, passe plutôt par <a href="/invoice" style="color: var(--forest-500);">SelfInvoice</a>.
     {% elif type_saisie == 'achat' %}
       Achat de fournitures, intrants, prestations. Le montant TTC est calculé automatiquement à partir du HT et du taux de TVA.
     {% else %}

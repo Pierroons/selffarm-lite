@@ -54,7 +54,7 @@ RUN pip install --no-deps . && pip check
 FROM python:3.13-slim-bookworm AS runtime
 
 LABEL org.opencontainers.image.title="SelfFarm-Lite" \
-      org.opencontainers.image.description="Étage applicatif agricole MySelf — DNJA, Factur-X, compta hub, parcelles IGN" \
+      org.opencontainers.image.description="Étage applicatif agricole MySelf — DNJA, factures, compta hub, parcelles IGN" \
       org.opencontainers.image.source="https://github.com/Pierroons/selffarm-lite" \
       org.opencontainers.image.url="https://selffarm.my-self.fr" \
       org.opencontainers.image.documentation="https://github.com/Pierroons/selffarm-lite/blob/main/README.md" \

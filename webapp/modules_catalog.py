@@ -90,7 +90,7 @@ CATALOG: tuple[Module, ...] = (
 
     # ===================== VENTE =====================
     Module("invoice", "Facturation", "vente", "invoice", "live",
-           (NavItem("Factures Factur-X", "/invoice"),),
+           (NavItem("Factures", "/invoice"),),
            modes=("lite", "full")),
     Module("pos", "Caisse marché", "vente", "cart", "live",
            (NavItem("SelfPOS — Caisse", "/pos", "/pos"),

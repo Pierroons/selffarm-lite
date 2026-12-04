@@ -1,4 +1,4 @@
-"""Route SelfInvoice — démo preview facture Factur-X + générateur dynamique."""
+"""Route SelfInvoice — factures et avoirs en PDF, démonstration comprise."""
 
 from __future__ import annotations
 
@@ -311,6 +311,7 @@ def _generer_facture_data(regime_key: str | None = None) -> dict:
             "facturx_profile": profile,
         },
         "regime": regime,
+        "demo": True,
         "vendeur": vendeur,
         "client": client,
         "lignes": lignes,
@@ -368,7 +369,7 @@ def _hook_compta_vente(data: dict, pdf_bytes: bytes | None = None) -> tuple[int 
     couple débit/crédit, jamais par un signe.
 
     L'écriture est verrouillée immédiatement (locked=1) et signée par
-    hash_pdf (SHA256 du PDF Factur-X émis). Conformité PAF CGI art. 289-VII.
+    hash_pdf (SHA256 du PDF émis). Conformité PAF CGI art. 289-VII.
 
     Retourne (ecriture_id, created) :
         - created=True  → nouvelle écriture
@@ -506,7 +507,13 @@ async def invoice_creer(request: Request):
     # Un avoir emprunte TOUT le chemin de la facture : mêmes mentions, même gabarit,
     # mêmes totaux. Seuls changent sa série de numérotation, le titre du document, le
     # sens de son écriture — et l'exigence ci-dessous.
-    est_avoir = str(form.get("avoir", "") or "").strip().lower() in ("1", "on", "oui", "true")
+    # Vocabulaire fermé : `avoir=2` ou `avoir=yes` émettaient une FACTURE, référence ignorée.
+    valeur_avoir = str(form.get("avoir", "") or "").strip().lower()
+    if valeur_avoir not in ("", "0", "1", "on", "oui", "true"):
+        raise HTTPException(status_code=422, detail=(
+            f"Valeur du champ « avoir » inconnue : {valeur_avoir[:20]!r}. Attendu : 1 pour un "
+            "avoir, rien pour une facture."))
+    est_avoir = valeur_avoir in ("1", "on", "oui", "true")
     facture_initiale = str(form.get("facture_initiale", "") or "").strip()[:60]
     if est_avoir and not facture_initiale:
         raise HTTPException(status_code=422, detail=(
@@ -514,11 +521,6 @@ async def invoice_creer(request: Request):
             "référence, le document n'est pas assimilé à une facture (CGI art. 289, I-5) "
             "et son écriture ne dirait pas ce qu'elle annule."))
     date_initiale = None
-    if est_avoir:
-        try:
-            date_initiale = date.fromisoformat(str(form.get("date_facture_initiale", "") or ""))
-        except ValueError:
-            date_initiale = None
 
     # --- VENDEUR (V1 : hardcodé, à terme stocké en config exploitation) ---
     vendeur = {
@@ -601,6 +603,26 @@ async def invoice_creer(request: Request):
     total_tva = sum(tva_par_taux.values()) if regime["slug"] != "franchise" else Decimal(0)
     total_ttc = (total_ht + total_tva).quantize(Decimal("0.01"))
 
+    # --- LA FACTURE RECTIFIÉE ---
+    # Avant le numéro : un avoir refusé ne consomme rien de la série. Mesuré par les deux
+    # relectures du lot 0.5.0 : un avoir de 4 220 € sur une facture de 42,20 €, un avoir sur une
+    # facture inconnue ou sur un autre avoir partaient, numérotés et verrouillés.
+    if est_avoir:
+        from self_agri_book.storage import facture_emise
+        initiale = facture_emise(facture_initiale)
+        if initiale is None:
+            raise HTTPException(status_code=422, detail=(
+                f"« {facture_initiale} » n'est pas une facture émise par cette installation : un "
+                "avoir ne s'émet ici que sur une facture émise ici. Vérifie le numéro, tel qu'il "
+                "figure sur la facture."))
+        reste = initiale["ttc"] - initiale["avoirs_ttc"]
+        if total_ttc > reste:
+            raise HTTPException(status_code=422, detail=(
+                f"Cet avoir ({total_ttc} € TTC) dépasse ce qui reste de la facture "
+                f"{facture_initiale} : {reste} € sur {initiale['ttc']} €, avoirs déjà émis "
+                "déduits."))
+        date_initiale = initiale["date"]
+
     # --- DATES & NUMÉRO ---
     today = date.today()
     try:
@@ -612,12 +634,18 @@ async def invoice_creer(request: Request):
     # côté client). Le compteur garantit la non-corruption + la non-duplication.
     # Les avoirs tiennent leur propre série (`AV`), ce que la numérotation autorise
     # quand l'activité le justifie : CGI, annexe II, art. 242 nonies A, I, 7°.
+    # Pas de numéro de repli : un numéro tiré au sort sortait de la séquence, et le compteur, en
+    # l'atteignant, produisait un second document du même numéro sans écriture (mesuré par une
+    # relecture du lot 0.5.0, sous un lecteur qui tenait la base plus de 5 s).
     prefixe = _serie(est_avoir)
     try:
         from self_agri_book.storage import next_numero_facture
         numero = next_numero_facture(today.year, prefixe)
     except Exception:
-        numero = f"{prefixe}-{today.year}-{random.randint(1, 9999):04d}"
+        log.exception("Compteur de factures indisponible : rien n'est émis")
+        raise HTTPException(status_code=503, detail=(
+            "Le compteur des factures n'a pas répondu (la base est peut-être occupée) : rien "
+            "n'a été émis, aucun numéro n'est consommé. Réessaie dans un instant.")) from None
 
     profile = "BASIC" if regime_key == "franchise" else "EN16931"
 
@@ -636,6 +664,7 @@ async def invoice_creer(request: Request):
             "date_initiale_fr": date_initiale.strftime("%d/%m/%Y") if date_initiale else "",
         },
         "regime": regime,
+        "demo": selffarm_env.est_demo(),
         "vendeur": vendeur,
         "client": client,
         "lignes": lignes,
@@ -669,7 +698,7 @@ async def invoice_creer(request: Request):
 @router.get("/generer-demo")
 async def invoice_generer_demo(regime: str | None = None):
     _demo_only()
-    """Génère une facture Factur-X fictive + PDF + auto-écriture compta.
+    """Génère une facture fictive + PDF + auto-écriture compta.
 
     ?regime=franchise|micro-ba|reel (sinon aléatoire)
     """
