@@ -168,7 +168,7 @@ async function contrat(entree) {
     out.en_tete = vm.runInContext(`enTeteAppareil(${JSON.stringify({appareil: entree.appareil, secret: entree.secret})})`, ctx);
   }
   if (entree.depot) {
-    const {ctx, journal} = bac([202]);
+    const {ctx, journal, elements} = bac([202]);
     vm.runInContext(fonction('exportFichierMarche') + '\n' + fonction('exportSession'), ctx);
     // Sur le réseau en http://, `crypto.subtle` n'existe pas : seul getRandomValues reste.
     ctx.crypto = {getRandomValues: (a) => globalThis.crypto.getRandomValues(a)};
@@ -178,14 +178,22 @@ async function contrat(entree) {
     ctx.URL = {createObjectURL: () => 'blob:essai', revokeObjectURL() {}};
     ctx.document.createElement = () => ({click() { journal.telecharge = (journal.telecharge || 0) + 1; }});
     ctx.getOrCreateDeviceUUID = async () => 'dev-contrat-essai';
-    const session = {local_id: 1, date_marche: '2026-11-02', lieu: entree.depot.lieu,
+    // Une date du jour : le PC refuse un marché daté hors de ses bornes.
+    const session = {local_id: 1, date_marche: new Date().toISOString().slice(0, 10), lieu: entree.depot.lieu,
+
                      started_at: '2026-11-02T06:30:00.000Z', statut: 'ouverte'};
     const ventes = [{offline_uuid: 'mob-contrat-1', session_local_id: 1, lignes: [], total_ttc: 9,
                      mode_paiement: 'especes', created_at: '2026-11-02T08:00:00.000Z'}];
     const store = {1: session, vault: {key: 'vault', value: {appareil: entree.depot.appareil, secret: entree.depot.secret}}};
+    // Un produit chargé, dont il reste 2 pots mis en stock au formulaire de clôture.
+    const chargement = [{session_local_id: 1, produit_id: 7, produit_nom: 'Miel', unite: 'pot', quantite_chargee: 10}];
+    elements.reste_7 = {value: '2'};
+    elements.status_7 = {value: 'stock'};
+    const gardes = {residus: []};
     ctx.dbGet = async (_, k) => store[k];
-    ctx.dbGetAll = async (nom) => (nom === 'ventes' ? ventes : []);
-    ctx.dbPut = async () => {};
+    ctx.dbGetAll = async (nom) => (nom === 'ventes' ? ventes : nom === 'chargement' ? chargement : gardes[nom] || []);
+    ctx.dbPut = async (nom, v) => { if (gardes[nom]) gardes[nom].push(v); };
+
     out.depots = [];
     const fetchFaux = ctx.fetch;
     ctx.fetch = async (url, opts) => {

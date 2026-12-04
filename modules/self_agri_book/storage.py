@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -346,19 +347,52 @@ def _apply_migrations(
             # base en mémoire migrent aussi, sans que la base de l'app change.
             log.log(logging.INFO if conn is None else logging.DEBUG,
                     "Application migration %s#%d : %s", module, version, name)
-            c.executescript(sql)
-            c.execute(
-                "INSERT INTO _schema_migrations (module, version, name) VALUES (?, ?, ?)",
-                (module, version, name),
+            # La migration et son inscription au registre : une seule transaction, sous le
+            # verrou d'écriture, l'inscription en premier. Deux démarrages simultanés
+            # appliquaient la même migration (4 sur 8 levaient « duplicate column »), et un
+            # arrêt entre les deux laissait une colonne sans inscription, que chaque démarrage
+            # suivant tentait de recréer — mesuré par une relecture du lot 0.5.0.
+            # `executescript` ne prend pas de paramètres : les trois valeurs viennent du code.
+            script = (
+                "BEGIN IMMEDIATE;\n"
+                "INSERT INTO _schema_migrations (module, version, name) VALUES "
+                f"({_texte_sql(module)}, {int(version)}, {_texte_sql(name)});\n"
+                f"{sql.rstrip().rstrip(';')};\nCOMMIT;"
             )
+            try:
+                c.executescript(script)
+            except sqlite3.Error:
+                if c.in_transaction:
+                    c.execute("ROLLBACK")
+                appliquee = c.execute(
+                    "SELECT 1 FROM _schema_migrations WHERE module = ? AND version = ?",
+                    (module, version),
+                ).fetchone()
+                if appliquee:
+                    # Un autre processus l'a appliquée entre notre lecture et le verrou.
+                    continue
+                raise
+
+
+def _texte_sql(texte: str) -> str:
+    return "'" + str(texte).replace("'", "''") + "'"
 
 
 def _db_path() -> Path:
+
     return Path(os.environ.get("SELFFARM_COMPTA_DB", str(DEFAULT_DB_PATH)))
+
+
+# La connexion de la transaction ouverte dans ce fil par `transaction()`, s'il y en a une.
+_fil = threading.local()
 
 
 @contextmanager
 def _conn():
+    partagee = getattr(_fil, "conn", None)
+    if partagee is not None:
+        yield partagee
+        return
     path = _db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), isolation_level=None)  # autocommit
@@ -367,6 +401,30 @@ def _conn():
         yield conn
     finally:
         conn.close()
+
+
+@contextmanager
+def transaction():
+    """Tout ce que ce fil écrit par `_conn()` jusqu'à la sortie du bloc : tout ou rien.
+
+    Une exception, ou un arrêt du processus, n'en laisse rien dans la base. Le verrou
+    d'écriture est pris dès l'entrée (`BEGIN IMMEDIATE`) : deux transactions qui lisent
+    avant d'écrire se succèdent au lieu de lire le même état. Une seconde transaction
+    dans le même fil lève, comme `next_numero_facture` qui ouvre la sienne."""
+    if getattr(_fil, "conn", None) is not None:
+        raise RuntimeError("une transaction est déjà ouverte dans ce fil")
+    init_db()
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        _fil.conn = c
+        try:
+            yield c
+        except BaseException:
+            _fil.conn = None
+            c.execute("ROLLBACK")
+            raise
+        _fil.conn = None
+        c.execute("COMMIT")
 
 
 @contextmanager
@@ -427,9 +485,14 @@ def init_db() -> None:
     migrations ne créent aucune table agricole — parcelle/plan_culture sont portées
     par la verticale self_culture via apply_module_migrations().
     """
+    # Dans une transaction, le schéma est prêt : `transaction()` l'a vérifié avant de
+    # l'ouvrir. `executescript` validerait la transaction en cours.
+    if getattr(_fil, "conn", None) is not None:
+        return
     with _conn() as c:
         c.executescript(SCHEMA_SQL)
     # Avant les migrations, pas après : c'est _apply_migrations qui casse sur
+
     # l'ancien registre.
     _convertir_registre_migrations()
     _apply_migrations("self_agri_book", MIGRATIONS)

@@ -232,8 +232,12 @@ def save_vente(
     details_paiement: dict[str, float] | None = None,
     client_libelle: str | None = None,
     offline_uuid: str | None = None,
+    recalculer_totaux: bool = True,
 ) -> dict[str, Any]:
-    """Crée une vente. Dédup via `offline_uuid` UNIQUE si fourni."""
+    """Crée une vente. Dédup via `offline_uuid` UNIQUE si fourni.
+
+    `recalculer_totaux=False` laisse les totaux de la session à recalculer par l'appelant,
+    une fois pour toutes ses ventes : un import de N ventes relisait sinon la session N fois."""
     init_db()
     if mode_paiement not in {"especes", "cb", "cheque", "mixte"}:
         raise ValueError(f"mode_paiement '{mode_paiement}' invalide")
@@ -279,13 +283,28 @@ def save_vente(
         )
         new_id = cur.lastrowid
 
-    _refresh_session_totaux(session_id)
+    if recalculer_totaux:
+        _refresh_session_totaux(session_id)
 
     log.info("Vente POS #%s session=%s total=%.2f mode=%s", new_id, session_id, total_ttc, mode_paiement)
     return {"id": new_id, "session_id": session_id, "total_ttc": total_ttc, "mode_paiement": mode_paiement, "lignes": lignes}
 
 
+def recalculer_totaux_session(session_id: int) -> None:
+    _refresh_session_totaux(session_id)
+
+
+def identifiants_des_ventes(session_id: int) -> set[str]:
+    """Les `offline_uuid` des ventes d'une session : ce qu'un fichier de marché peut y comparer."""
+    init_db()
+    with _conn() as c:
+        rows = c.execute("SELECT offline_uuid FROM pos_vente WHERE session_id = ? "
+                         "AND offline_uuid IS NOT NULL", (session_id,)).fetchall()
+    return {r[0] for r in rows}
+
+
 def delete_session(session_id: int) -> None:
+
     """Retire une session et tout ce qui s'y rattache. Sert à défaire un import refusé."""
     init_db()
     with _conn() as c:

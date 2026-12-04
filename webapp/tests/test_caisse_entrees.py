@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -57,7 +58,9 @@ def _ouvertes() -> int:
     return len([s for s in pos.list_sessions() if s["statut"] == "ouverte"])
 
 
-BON = {"format": "selffarm-pos-marche", "session": {"date_marche": "2026-11-02", "lieu": "Marché"}}
+# Une date du jour : une date écrite en clair sortirait un jour des bornes du marché.
+AUJOURD_HUI = date.today().isoformat()
+BON = {"format": "selffarm-pos-marche", "session": {"date_marche": AUJOURD_HUI, "lieu": "Marché"}}
 
 
 @pytest.mark.parametrize("contenu", [
@@ -126,7 +129,7 @@ def test_la_suppression_d_une_session_emporte_ses_ventes():
 def _marche(nom: str, ouvert: str = "2026-11-02T06:30:00.000Z") -> dict:
     return {
         "format": "selffarm-pos-marche", "device_uuid": f"dev-essai-{nom}",
-        "session": {"date_marche": "2026-11-02", "lieu": f"Marché {nom}", "started_at": ouvert},
+        "session": {"date_marche": AUJOURD_HUI, "lieu": f"Marché {nom}", "started_at": ouvert},
         "chargement": [{"produit_nom": "Miel", "unite": "pot", "quantite_chargee": 10}],
         "ventes": [{"offline_uuid": f"mob-{nom}-{ouvert}", "lignes": [], "total_ttc": 12.5,
                     "mode_paiement": "especes"}],
@@ -182,20 +185,54 @@ def test_un_fichier_sans_origine_s_importe_comme_avant(client):
     assert _enregistre(m["session"]["lieu"])[0] == 2
 
 
-def test_deux_imports_simultanes_ne_creent_qu_une_session(client, monkeypatch):
-    """Le second import ne voit pas encore la session du premier : l'index unique le rattrape."""
-    m = _marche("simultanes")
+# ── La date du marché, qui date son écriture ────────────────────────────────
+# Mesuré par une relecture indépendante du lot 0.5.0 : un fichier daté du 01/06/2019 inscrivait
+# 45 000 € dans un exercice clos. Bornes : du 1er janvier de l'an passé jusqu'à demain.
+
+def _date_de(jour: date) -> dict:
+    return {**BON, "session": {"date_marche": jour.isoformat(), "lieu": f"Marché du {jour}"}}
+
+
+@pytest.mark.parametrize("jour, admis", [
+    (date(date.today().year - 1, 1, 1), True),
+    (date(date.today().year - 1, 1, 1) - timedelta(days=1), False),
+    (date.today() + timedelta(days=1), True),
+    (date.today() + timedelta(days=2), False),
+    (date(2019, 6, 1), False),
+])
+def test_la_date_du_marche_est_bornee(client, jour, admis):
+    r = _importe(client, _date_de(jour))
+    assert (r.status_code == 303) is admis, (jour, r.status_code, r.text[:200])
+    if not admis:
+        assert "vérifie la date du téléphone" in r.text
+
+
+def test_un_second_fichier_du_meme_marche_dit_ce_qu_il_porte_de_plus(client):
+    """Le premier arrivé fait foi ; le second ne s'ajoute pas, mais ce qui lui manque se dit."""
+    m = _marche("absentes")
     _importe(client, m)
-    vrai = route_pos.session_par_origine
-    appels = []
-
-    def pas_encore_visible(origine):
-        appels.append(origine)
-        return None if len(appels) == 1 else vrai(origine)
-
-    monkeypatch.setattr(route_pos, "session_par_origine", pas_encore_visible)
-    second = _importe(client, m)
-
-    assert second.status_code == 303 and "deja=1" in second.headers["location"]
-    assert len(appels) == 2, "l'index unique n'a pas été sollicité : ce banc ne joue pas la course"
+    plus = {**m, "ventes": m["ventes"] + [{"offline_uuid": "mob-absentes-2", "lignes": [],
+                                            "total_ttc": 4.0, "mode_paiement": "cb"}]}
+    r = _importe(client, plus)
+    assert r.status_code == 303 and r.headers["location"].endswith("?deja=1&absentes=1")
+    assert "1 vente de ce fichier" in client.get(r.headers["location"]).text
     assert _enregistre(m["session"]["lieu"]) == (1, 1, 1, 1)
+
+
+def test_une_session_restee_ouverte_par_une_version_d_avant_reprend_son_import(client):
+    """Avant l'import en une transaction, une coupure laissait une session d'origine ouverte et
+    à moitié remplie. Un dépôt du même marché la complète : ses ventes sont reconnues à leur
+    identifiant, les autres s'ajoutent, et l'écriture porte le marché entier."""
+    m = _marche("reprise")
+    m["ventes"] = [{"offline_uuid": f"mob-reprise-{i}", "lignes": [], "total_ttc": 10.0,
+                    "mode_paiement": "especes"} for i in range(5)]
+    origine = route_pos._origine_du_marche(m)
+    session = pos.create_session(AUJOURD_HUI, m["session"]["lieu"], origine=origine)
+    for v in m["ventes"][:2]:
+        pos.save_vente(session_id=session["id"], **{k: v[k] for k in ("lignes", "total_ttc", "mode_paiement", "offline_uuid")})
+
+    r = _importe(client, m)
+
+    assert r.status_code == 303 and "deja" not in r.headers["location"], r.headers.get("location")
+    reprise = pos.get_session(session["id"])
+    assert (reprise["statut"], reprise["nb_ventes"], reprise["total_ttc"]) == ("cloturee", 5, 50.0)

@@ -19,15 +19,16 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import sqlite3
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 import selffarm_env
 from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
+from self_agri_book.storage import transaction
 from self_pos.chargement import list_chargement, replace_chargement
 from self_pos.collectifs import (
     create_depot,
@@ -48,12 +49,13 @@ from self_pos.services import cloture_session
 from self_pos.storage import (
     create_session,
     delete_produit,
-    delete_session,
     get_session,
     get_session_ouverte,
+    identifiants_des_ventes,
     list_produits,
     list_sessions,
     list_ventes,
+    recalculer_totaux_session,
     save_produit,
     save_vente,
     session_par_origine,
@@ -61,6 +63,7 @@ from self_pos.storage import (
 )
 
 from webapp import __version__
+from webapp.journal import pour_le_journal
 
 log = logging.getLogger(__name__)
 
@@ -271,6 +274,7 @@ async def pos_session_recap(request: Request, session_id: int):
             "chargement": list_chargement(session_id),
             "residus": list_residus(session_id=session_id, active_only=False),
             "deja": request.query_params.get("deja") == "1",
+            "absentes": _entier_ou_zero(request.query_params.get("absentes")),
         },
     )
 
@@ -430,31 +434,41 @@ def _origine_du_marche(data: dict) -> str | None:
     return f"{appareil}|{ouvert}"
 
 
-def _session_deja_enregistree(origine: str | None) -> int | None:
-    """La session d'un marché déjà déposé, close si sa clôture avait échoué ; sinon None."""
-    if not origine:
-        return None
-    deja = session_par_origine(origine)
-    if not deja:
-        return None
-    if deja.get("statut") != "cloturee":
-        try:
-            cloture_session(deja["id"])
-        except Exception:
-            log.exception("Clôture d'un marché déjà déposé échouée (session #%s)", deja["id"])
-    log.info("Marché déjà enregistré (session #%s) : rien n'est recréé", deja["id"])
-    return deja["id"]
+def _entier_ou_zero(texte) -> int:
+    return int(texte) if isinstance(texte, str) and texte.isdigit() and len(texte) < 7 else 0
 
 
-def _importer_marche(data) -> tuple[int, bool]:
-    """Importe un marché exporté par le téléphone. Rend l'identifiant de sa session, et si ce
-    marché était déjà enregistré — auquel cas rien n'est ajouté.
+def _date_du_marche(session_data: dict) -> str:
 
-    Mesuré par une relecture indépendante du lot 0.5.0 : le téléphone dépose le marché ET en
-    télécharge une copie, que l'habitude de la 0.4.17 était d'importer. Chaque import créait
-    une session : les ventes ne doublaient pas (dédoublonnées), mais chargement et résidus si,
-    et la revue de stock devenait fausse."""
-    from datetime import datetime
+    """La date du marché, qui sera celle de son écriture comptable. Elle vient du fichier :
+    une relecture indépendante du lot 0.5.0 a fait inscrire un marché au 01/06/2019, dans un
+    exercice clos. Admise du 1er janvier de l'an passé jusqu'à demain : un jour de marge pour
+    un téléphone dont l'horloge ou le fuseau devance le PC."""
+    from datetime import timedelta
+    brute = session_data.get("date_marche") or date.today().isoformat()
+    try:
+        jour = date.fromisoformat(str(brute))
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Date de marché invalide : {brute!r}") from None
+    aujourd_hui = date.today()
+    plus_ancienne, plus_recente = date(aujourd_hui.year - 1, 1, 1), aujourd_hui + timedelta(days=1)
+    if not plus_ancienne <= jour <= plus_recente:
+        raise HTTPException(status_code=400, detail=(
+            f"Date de marché hors des bornes : {jour.isoformat()}. Un marché se date entre le "
+            f"{plus_ancienne.strftime('%d/%m/%Y')} et le {plus_recente.strftime('%d/%m/%Y')} — "
+            "vérifie la date du téléphone."))
+    return jour.isoformat()
+
+
+def _importer_marche(data) -> tuple[int, bool, int]:
+    """Importe un marché exporté par le téléphone. Rend l'identifiant de sa session, si ce
+    marché était déjà enregistré — auquel cas rien n'est ajouté —, et combien de ventes du
+    fichier n'y figurent pas.
+
+    Tout l'import est une seule transaction : une coupure en plein import n'en laisse rien,
+    et le fichier, rejoué, s'importe en entier. Une relecture du lot 0.5.0 a mesuré l'état
+    d'avant : une session close sur 2 ventes sur 10, puis « déjà enregistré » à chaque rejeu.
+    Deux dépôts simultanés du même marché se succèdent : le second trouve le premier clos."""
     # Toute la forme se contrôle AVANT la création de la session : un fichier refusé à
     # mi-chemin laissait une session ouverte, qui captait ensuite les nouvelles ventes.
     if not isinstance(data, dict) or data.get("format") != "selffarm-pos-marche":
@@ -466,55 +480,54 @@ def _importer_marche(data) -> tuple[int, bool]:
         lignes = data.get(champ, [])
         if not isinstance(lignes, list) or not all(isinstance(x, dict) for x in lignes):
             raise HTTPException(status_code=400, detail=f"Champ '{champ}' attendu en liste d'objets")
-    date_marche = session_data.get("date_marche") or datetime.now().date().isoformat()
-    try:
-        date.fromisoformat(str(date_marche))
-    except ValueError:
-        raise HTTPException(status_code=400, detail=f"Date de marché invalide : {date_marche!r}") from None
+    date_marche = _date_du_marche(session_data)
     lieu = session_data.get("lieu") or "Marché mobile"
     notes_extra = session_data.get("notes") or ""
-
     origine = _origine_du_marche(data)
-    deja = _session_deja_enregistree(origine)
-    if deja is not None:
-        return deja, True
 
-    # Crée la session
-    try:
-        session = create_session(date_marche, lieu, notes_extra or None, origine=origine)
-    except sqlite3.IntegrityError:
-        # Deux dépôts simultanés du même marché : le second retrouve la session du premier.
-        deja = _session_deja_enregistree(origine)
-        if deja is None:
+    with transaction():
+        deja = session_par_origine(origine) if origine else None
+        if deja is not None and deja.get("statut") == "cloturee":
+            connues = identifiants_des_ventes(deja["id"])
+            absentes = sum(1 for v in data.get("ventes", [])
+                           if v.get("offline_uuid") and v.get("offline_uuid") not in connues)
+            log.info("Marché déjà enregistré (session #%s) : rien n'est recréé, %d vente(s) du "
+                     "fichier absente(s)", deja["id"], absentes)
+            return deja["id"], True, absentes
+        if deja is not None:
+            # Une session d'origine encore ouverte vient d'un import d'avant cette transaction,
+            # interrompu : il reprend, et les ventes déjà là sont reconnues à leur identifiant.
+            session_id = deja["id"]
+        else:
+            try:
+                session_id = create_session(date_marche, lieu, notes_extra or None, origine=origine)["id"]
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from None
+        summary = {"session_id": session_id, "ventes_creees": 0, "ventes_dedup": 0,
+                   "chargement_lignes": 0, "residus_lignes": 0,
+                   "ecriture_compta_id": None, "total_ttc": 0.0}
+        try:
+            _importer_contenu(session_id, data, summary)
+        except HTTPException:
             raise
-        return deja, True
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    session_id = session["id"]
-    summary = {"session_id": session_id, "ventes_creees": 0, "ventes_dedup": 0,
-               "chargement_lignes": 0, "residus_lignes": 0,
-               "ecriture_compta_id": None, "total_ttc": 0.0}
-
-    try:
-        _importer_contenu(session_id, data, summary)
-    except Exception as e:
-        delete_session(session_id)
-        log.warning("Import de marché refusé, session #%s retirée : %s", session_id, e)
-        raise HTTPException(status_code=400, detail="Fichier de marché illisible : une valeur n'a pas la forme attendue") from None
-
-    # Clôture session + génération écriture compta
-    try:
-        cloture_result = cloture_session(session_id)
+        except Exception as e:
+            log.warning("Import de marché refusé, rien n'est enregistré : %s",
+                        pour_le_journal(str(e)))
+            raise HTTPException(status_code=400, detail="Fichier de marché illisible : une valeur "
+                                "n'a pas la forme attendue") from None
+        try:
+            cloture_result = cloture_session(session_id)
+        except Exception:
+            log.exception("Clôture après import-marche échouée : rien n'est enregistré")
+            raise HTTPException(status_code=500, detail="La clôture du marché a échoué : rien n'a "
+                                "été enregistré, le fichier peut être importé à nouveau.") from None
         summary["ecriture_compta_id"] = cloture_result.get("ecriture_id")
         summary["total_ttc"] = cloture_result.get("total_ttc", summary["total_ttc"])
-    except Exception:
-        log.exception("Clôture après import-marche échouée")
 
     log.info("Import marché session #%s : %d ventes, %d chargement, %d résidus, écriture #%s",
              session_id, summary["ventes_creees"], summary["chargement_lignes"],
              summary["residus_lignes"], summary["ecriture_compta_id"])
-
-    return session_id, False
+    return session_id, False, 0
 
 
 @router.post("/pos/import-marche")
@@ -540,8 +553,8 @@ async def pos_import_marche(request: Request):
     except (ValueError, RecursionError) as e:
         raise HTTPException(status_code=400, detail=f"JSON invalide : {type(e).__name__}")
 
-    session_id, deja = _importer_marche(data)
-    suite = "?deja=1" if deja else ""
+    session_id, deja, absentes = await run_in_threadpool(_importer_marche, data)
+    suite = f"?deja=1&absentes={absentes}" if deja and absentes else ("?deja=1" if deja else "")
     return RedirectResponse(url=f"/pos/sessions/{session_id}/recap{suite}", status_code=303)
 
 
@@ -564,13 +577,15 @@ def _importer_contenu(session_id: int, data: dict, summary: dict) -> None:
                     details_paiement=v.get("details_paiement"),
                     client_libelle=v.get("client_libelle"),
                     offline_uuid=v.get("offline_uuid"),
+                    recalculer_totaux=False,
                 )
                 # save_vente retourne dict ; pas de flag explicit dédup mais pas grave pour le récap
                 summary["ventes_creees"] += 1
                 summary["total_ttc"] += float(saved.get("total_ttc", 0))
             except ValueError as e:
-                log.warning("Vente ignorée import-marche : %s", e)
+                log.warning("Vente ignorée import-marche : %s", pour_le_journal(str(e)))
                 continue
+        recalculer_totaux_session(session_id)
 
     # Résidus
     residus = data.get("residus", [])
@@ -1054,8 +1069,10 @@ async def api_pos_depot_marche(request: Request):
     _hors_demonstration()
     _appareil_ou_refus(request)
     donnees = await _corps_json(request, DEPOT_MARCHE_MAX)
-    session_id, deja = _importer_marche(donnees)
-    return JSONResponse({"ok": True, "session_id": session_id, "deja_enregistre": deja})
+    session_id, deja, absentes = await run_in_threadpool(_importer_marche, donnees)
+    return JSONResponse({"ok": True, "session_id": session_id, "deja_enregistre": deja,
+                         "ventes_absentes": absentes})
+
 
 
 @router.post("/pos/sessions/{session_id}/chargement")

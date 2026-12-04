@@ -731,3 +731,22 @@ def test_chaque_refus_de_corps_ferme_la_connexion(telephone, corps, entetes, att
     r = telephone.post("/api/pos/pair", content=corps, headers={"Content-Type": "application/json", **entetes})
     assert r.status_code == attendu
     assert r.headers.get("connection") == "close"
+
+
+def test_la_copie_re_telechargee_porte_les_residus_du_depot(telephone, client):
+    """Mesuré par les deux relectures du lot 0.5.0 : la copie re-téléchargée partait sans
+    résidus. Importée la première, elle faisait tenir le marché complet pour « déjà
+    enregistré », et ses résidus ne s'enregistraient jamais."""
+    from self_pos.residus import list_residus
+    appareil, _, _ = _presente(telephone)
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+
+    v = _caisse({"depot": {"lieu": "Marché de la copie", "appareil": appareil, "secret": SECRET}})
+
+    depose, copie = v["depots"][0]["corps"], json.loads(v["fichiers"][-1])
+    assert depose["residus"], "le scénario ne clôt aucun résidu : ce banc ne prouverait rien"
+    assert copie["residus"] == depose["residus"]
+    r = client.post("/pos/import-marche", files={"file": ("m.json", v["fichiers"][-1])},
+                    follow_redirects=False)
+    session_id = int(r.headers["location"].split("/")[3])
+    assert len(list_residus(session_id=session_id, active_only=False)) == len(depose["residus"])

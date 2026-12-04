@@ -11,8 +11,13 @@
 {% if deja %}
 <div class="card" style="padding:12px 16px; margin:0 auto 14px; max-width:900px; border:1px solid var(--warm-amber);">
   <strong style="color:var(--warm-amber);">Ce marché était déjà enregistré.</strong>
+  {% if absentes %}
+  <span style="font-size:12px; color:var(--text-secondary);">Rien n'a été ajouté. <strong>{{ absentes }} vente{{ 's' if absentes > 1 }} de ce fichier {{ 'ne sont' if absentes > 1 else "n'est" }} pas dans le marché enregistré</strong> : le premier fichier reçu fait foi. Si ces ventes sont réelles, saisis-les à la main dans la comptabilité.</span>
+  {% else %}
   <span style="font-size:12px; color:var(--text-secondary);">Rien n'a été ajouté : c'est la même session, avec les mêmes ventes, le même chargement et les mêmes résidus.</span>
+  {% endif %}
 </div>
+
 {% endif %}
 <style>
 .recap-wrap {max-width:900px; margin:0 auto;}

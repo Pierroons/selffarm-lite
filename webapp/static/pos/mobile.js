@@ -699,6 +699,9 @@ async function exportFichierMarche(localId) {
       quantite: reste, status, destination
     });
   }
+  // Gardés sur le téléphone : la copie re-téléchargée plus tard doit porter ce que porte ce
+  // dépôt. Sans eux, la copie importée la première rendait les résidus perdus pour de bon.
+  for (const r of residus) await dbPut('residus', {...r, session_local_id: localId});
 
   const exportData = {
     format: 'selffarm-pos-marche',
@@ -769,15 +772,18 @@ async function exportSession(localId) {
   const s = await dbGet('sessions', localId);
   const charges = (await dbGetAll('chargement')).filter(c => c.session_local_id === localId);
   const ventes = (await dbGetAll('ventes')).filter(v => v.session_local_id === localId);
+  const residus = (await dbGetAll('residus')).filter(r => r.session_local_id === localId)
+    .map(({session_local_id, ...r}) => r);
   const exportData = {
     format: 'selffarm-pos-marche', version: '0.3.0',
     device_uuid: await getOrCreateDeviceUUID(),
     exported_at: new Date().toISOString(),
     session: {date_marche: s.date_marche, lieu: s.lieu, started_at: s.started_at, cloture_at: s.cloture_at, notes: s.notes || ''},
     chargement: charges.map(c => ({produit_id: c.produit_id, produit_nom: c.produit_nom, unite: c.unite, quantite_chargee: c.quantite_chargee})),
-    ventes: ventes.map(v => ({offline_uuid: v.offline_uuid, lignes: v.lignes, total_ttc: v.total_ttc, mode_paiement: v.mode_paiement, created_at: v.created_at})),
-    residus: []
+    ventes: ventes.map(v => ({offline_uuid: v.offline_uuid, lignes: v.lignes, total_ttc: v.total_ttc, mode_paiement: v.mode_paiement, client_libelle: v.client_libelle, created_at: v.created_at})),
+    residus
   };
+
   const blob = new Blob([JSON.stringify(exportData, null, 2)], {type: 'application/json'});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

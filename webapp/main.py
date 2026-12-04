@@ -29,7 +29,7 @@ sys.path.insert(0, str(BASE_DIR))
 import selffarm_env
 from self_agri_book.exploitation import get_exploitation, is_onboarding_done
 
-from webapp import __version__, modules_catalog
+from webapp import __version__, journal, modules_catalog
 from webapp.garde import Garde
 from webapp.icons import icon_svg
 from webapp.modules_state import (
@@ -138,6 +138,8 @@ for _route_module in (home_module, achats_module, dnja_module, aides_module, par
         _route_module.templates.env.filters["kg"] = _fmt_kg
 
 log = logging.getLogger("selffarm-webapp")
+journal.installer()
+
 
 
 def setup_logging():
