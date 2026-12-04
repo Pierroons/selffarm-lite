@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -28,6 +28,7 @@ sys.path.insert(0, str(BASE_DIR))
 
 import selffarm_env
 from self_agri_book.exploitation import get_exploitation, is_onboarding_done
+from self_agri_book.storage import PlafondDemonstration
 
 from webapp import __version__, journal, modules_catalog
 from webapp.garde import Garde
@@ -191,6 +192,14 @@ app = FastAPI(
     # La description de toutes les routes n'a rien à faire sur l'instance publique.
     **({"docs_url": None, "redoc_url": None, "openapi_url": None} if ENV_NAME == "demo" else {}),
 )
+
+@app.exception_handler(PlafondDemonstration)
+async def _plafond_de_demonstration(request: Request, exc: PlafondDemonstration):
+    """Toute écriture refusée au-delà du plafond de la démonstration le dit, d'une seule voix."""
+    return PlainTextResponse(
+        f"{exc} « Réinitialiser la démo », sur la page de la comptabilité, la remet à zéro.",
+        status_code=429)
+
 
 # Session middleware (pour wizard d'onboarding multi-étapes)
 app.add_middleware(

@@ -14,46 +14,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 
-# En démonstration, toute route est ouverte à l'anonyme — c'est ce que la démonstration
-# est. `GET /invoice/generer-demo` crée une écriture comptable par appel : 30 requêtes
-# rendent 29 écritures de plus, 0,27 s en médiane chacune (mesuré au renvoi croisé du
-# 30/11/2026 ; défaut ANTÉRIEUR à ce lot, `invoice.py` étant identique avant et après).
-#
-# Ce que ce plafond empêche, exactement : **le blocage de la boucle d'événements**.
-# Pendant une rafale, le `/healthz` d'un autre visiteur passe de 58 ms à 0,85 s en
-# médiane — c'est le vrai coût, et il se paie sur tous les autres visiteurs.
-#
-# Deux choses qu'une première écriture de ce commentaire affirmait à tort : les écritures
-# ne sont pas indélébiles (`POST /compta/reset-demo`, ouvert au même anonyme, purge tout,
-# mesuré 32 → 0), et une déduplication existe — elle porte sur un numéro tiré dans
-# 1…9999, donc elle est faible, pas absente.
-#
-# Au-delà du plafond, la démonstration montre encore la facture et son PDF, mais n'écrit
-# plus.
-ECRITURES_DEMO_MAX = 300
-
-
-def _plafond_demo_atteint() -> bool:
-    """Vrai s'il ne faut plus écrire en comptabilité sur cette instance de démonstration.
-
-    Si le compte n'est pas mesurable, on répond vrai : un contrôle qui n'a pas eu lieu
-    ne vaut pas une autorisation, et ne pas écrire ne coûte ici qu'une écriture de
-    démonstration."""
-    if not selffarm_env.est_demo():
-        return False
-    try:
-        from self_agri_book.storage import stats_globales
-        nb = stats_globales()["nb_ecritures"]
-    except Exception:
-        log.warning("Démonstration : plafond d'écritures non mesurable, aucune écriture",
-                    exc_info=True)
-        return True
-    if nb >= ECRITURES_DEMO_MAX:
-        log.info("Démonstration : %d écritures, plafond de %d atteint, aucune écriture",
-                 nb, ECRITURES_DEMO_MAX)
-        return True
-    return False
-
 
 def _serie(est_avoir: bool) -> str:
     """La série de numérotation du document : `AV` pour un avoir, `F` pour une facture.
@@ -74,7 +34,7 @@ def _demo_only():
         )
 
 from webapp import __version__
-from webapp.facture_pdf import facture_pdf
+from webapp.facture_pdf import facture_pdf_hors_boucle
 
 # Hub compta self_agri_book — auto-écritures depuis factures
 try:
@@ -378,8 +338,6 @@ def _hook_compta_vente(data: dict, pdf_bytes: bytes | None = None) -> tuple[int 
     """
     if compta_save_ecriture is None:
         return None, False
-    if _plafond_demo_atteint():
-        return None, False
     try:
         import hashlib
         regime_slug = data["regime"]["slug"]
@@ -676,7 +634,7 @@ async def invoice_creer(request: Request):
         },
     }
 
-    pdf_bytes = facture_pdf(data)
+    pdf_bytes = await facture_pdf_hors_boucle(data)
 
     ecriture_id, ecriture_created = _hook_compta_vente(data, pdf_bytes=pdf_bytes)
 
@@ -705,7 +663,7 @@ async def invoice_generer_demo(regime: str | None = None):
 
     data = _generer_facture_data(regime)
 
-    pdf_bytes = facture_pdf(data)
+    pdf_bytes = await facture_pdf_hors_boucle(data)
 
     # Hook compta : auto-écriture 411/701 dans le hub self_agri_book
     ecriture_id, ecriture_created = _hook_compta_vente(data, pdf_bytes=pdf_bytes)

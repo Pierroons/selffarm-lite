@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.templating import Jinja2Templates
 
 from webapp import __version__
-from webapp.facture_pdf import facture_pdf
+from webapp.facture_pdf import facture_pdf_hors_boucle
 
 
 def _demo_only():
@@ -688,7 +688,7 @@ async def compta_facture_du_journal(limit: int = 8):
         },
     }
 
-    pdf_bytes = facture_pdf(data)
+    pdf_bytes = await facture_pdf_hors_boucle(data)
 
     return Response(
         content=pdf_bytes,

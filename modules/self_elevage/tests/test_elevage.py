@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -13,11 +14,11 @@ def _isolated_db(monkeypatch):
     """Chaque test travaille sur une base neuve et jetable."""
     tmp = tempfile.mkdtemp(prefix="selffarm-elevage-")
     monkeypatch.setenv("SELFFARM_DATA_DIR", tmp)
-    for mod in ("self_agri_book.storage", "self_elevage.elevage"):
-        import importlib
-        import sys
-        if mod in sys.modules:
-            importlib.reload(sys.modules[mod])
+    # La base se désigne par la variable que le noyau lit à chaque accès. Recharger ses modules
+    # pour recalculer un chemin redéfinissait leurs classes sous les autres bancs (l'exception du
+    # plafond de démonstration n'était plus reconnue), et une `SELFFARM_COMPTA_DB` exportée
+    # l'emportait : ces bancs écrivaient alors dans la base qu'elle nomme.
+    monkeypatch.setenv("SELFFARM_COMPTA_DB", str(Path(tmp) / "compta.db"))
     yield tmp
 
 

@@ -28,7 +28,7 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from self_agri_book.storage import transaction
+from self_agri_book.storage import PlafondDemonstration, transaction
 from self_pos.chargement import list_chargement, replace_chargement
 from self_pos.collectifs import (
     create_depot,
@@ -517,6 +517,8 @@ def _importer_marche(data) -> tuple[int, bool, int]:
                                 "n'a pas la forme attendue") from None
         try:
             cloture_result = cloture_session(session_id)
+        except PlafondDemonstration:
+            raise
         except Exception:
             log.exception("Clôture après import-marche échouée : rien n'est enregistré")
             raise HTTPException(status_code=500, detail="La clôture du marché a échoué : rien n'a "

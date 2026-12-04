@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 import selffarm_env
@@ -81,7 +82,7 @@ FACTURE_DEMO = {
 
 def test_en_demonstration_le_plafond_arrete_les_ecritures(client, monkeypatch):
     """Au-delà du plafond, la facture est encore servie : c'est l'écriture qui s'arrête."""
-    import webapp.routes.invoice as inv
+    from self_agri_book import storage as inv
 
     monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
     monkeypatch.setattr(inv, "ECRITURES_DEMO_MAX", 0)
@@ -95,7 +96,7 @@ def test_en_demonstration_le_plafond_arrete_les_ecritures(client, monkeypatch):
 
 def test_hors_demonstration_le_plafond_ne_s_applique_pas(client, monkeypatch):
     """Le témoin : sur la machine de l'exploitant, aucune borne de démonstration."""
-    import webapp.routes.invoice as inv
+    from self_agri_book import storage as inv
 
     monkeypatch.setattr(inv, "ECRITURES_DEMO_MAX", 0)
     r = client.post("/invoice/creer", data=FACTURE_DEMO)
@@ -106,7 +107,7 @@ def test_hors_demonstration_le_plafond_ne_s_applique_pas(client, monkeypatch):
 
 def test_en_demonstration_sous_le_plafond_l_ecriture_est_faite(client, monkeypatch):
     """Sans ce témoin, le plafond pourrait tout refuser et les deux autres passeraient."""
-    import webapp.routes.invoice as inv
+    from self_agri_book import storage as inv
 
     monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
     monkeypatch.setattr(inv, "ECRITURES_DEMO_MAX", 10**9)
@@ -119,14 +120,13 @@ def test_un_compte_non_mesurable_n_autorise_pas_l_ecriture(client, monkeypatch):
     """Un contrôle qui n'a pas eu lieu ne vaut pas une autorisation — la leçon du mode
     `--message` de l'audit OPSEC, appliquée ici."""
     from self_agri_book import storage
-
-    import webapp.routes.invoice as inv
+    from self_agri_book import storage as inv
 
     monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
     monkeypatch.setattr(inv, "ECRITURES_DEMO_MAX", 10**9)
     def tombe():
         raise RuntimeError("base illisible")
-    monkeypatch.setattr(storage, "stats_globales", tombe)
+    monkeypatch.setattr(storage, "_nb_ecritures", tombe)
     r = client.post("/invoice/creer", data=FACTURE_DEMO)
 
     assert r.status_code == 200
@@ -154,3 +154,121 @@ def test_en_demonstration_un_vrai_appareil_ne_se_confirme_ni_ne_se_revoque(clien
         assert temoin.status_code == 303, "le témoin : hors démonstration, le geste aboutit"
     finally:
         devices.revoquer_appareil(appareil)
+
+
+# ── Le plafond tient sur toutes les routes qui écrivent ─────────────────────
+# Mesuré par les deux relectures du lot 0.5.0 : posé sur le seul chemin de la facture, il
+# laissait écrire la vente rapide, l'achat, le relevé importé et la saisie libre (+10 écritures
+# pour 10 requêtes au-delà du plafond). La saisie le dit sur son formulaire, les autres en 429.
+
+AUJOURD_HUI = __import__("datetime").date.today().isoformat()
+ECRIVANTES = [
+    ("/compta/generer-vente", {}),
+    ("/compta/generer-achat", {}),
+    ("/compta/importer-releve", {}),
+    ("/compta/saisie/vente", {"date_operation": AUJOURD_HUI, "libelle": "saisie", "montant_ht": "10",
+                              "taux_tva": "20"}),
+]
+
+
+@pytest.mark.parametrize("chemin, donnees", ECRIVANTES, ids=[c for c, _ in ECRIVANTES])
+def test_au_dela_du_plafond_aucune_route_n_ecrit(client, monkeypatch, chemin, donnees):
+    from self_agri_book import storage
+    monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
+    client.post("/compta/generer-vente")            # au moins une vente à rejouer
+    monkeypatch.setattr(storage, "ECRITURES_DEMO_MAX", 0)
+    avant = len(storage.list_ecritures())
+
+    r = client.post(chemin, data=donnees, follow_redirects=False)
+
+    assert len(storage.list_ecritures()) == avant, f"{chemin} écrit au-delà du plafond"
+    dit = r.text + unquote(r.headers.get("location", ""))
+    assert r.status_code in (303, 429) and "plafond de 0 écritures" in dit, (chemin, r.status_code, dit[:200])
+
+
+def test_le_plafond_est_de_300_ecritures(tmp_path, monkeypatch):
+    """La borne jouée à son seuil, sa valeur écrite ici : la 300e écriture passe, la 301e non."""
+    from datetime import date
+    from decimal import Decimal
+
+    from self_agri_book import storage
+    monkeypatch.setenv("SELFFARM_COMPTA_DB", str(tmp_path / "plafond.db"))
+    monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
+
+    def ecrire(i):
+        return storage.save_ecriture(date_operation=date.today(), journal="OD", numero_piece=f"P{i}",
+                                     libelle="essai", compte_debit="512", compte_credit="701",
+                                     montant_ttc=Decimal("1.00"), source_module="essai", source_id=f"s{i}")
+
+    for i in range(300):
+        ecrire(i)
+    assert storage._nb_ecritures() == 300
+    with pytest.raises(storage.PlafondDemonstration):
+        ecrire(300)
+    assert storage._nb_ecritures() == 300
+
+
+# ── Un rendu de PDF ne tient plus les autres visiteurs ──────────────────────
+# Mesuré par la relecture du lot 0.5.0 : 30 requêtes à la démonstration, rendues dans la boucle
+# du serveur, tenaient le `/healthz` d'un autre visiteur à 2,8 s en médiane.
+
+def test_un_rendu_lent_ne_retient_pas_les_autres_requetes(monkeypatch):
+    import asyncio
+    import time
+
+    import httpx
+
+    import webapp.facture_pdf as fp
+    from webapp.main import app
+
+    monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
+    monkeypatch.setattr(fp, "facture_pdf", lambda data: (time.sleep(1.0), b"%PDF-lent")[1])
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8001") as c:
+            rendu = asyncio.create_task(c.get("/invoice/generer-demo"))
+            await asyncio.sleep(0.1)
+            debut = time.monotonic()
+            sante = await c.get("/healthz")
+            attente = time.monotonic() - debut
+            r = await rendu
+        return sante.status_code, attente, r.status_code
+
+    code, attente, code_rendu = asyncio.run(scenario())
+    assert (code, code_rendu) == (200, 200)
+    assert attente < 0.5, f"/healthz a attendu {attente:.2f} s derrière un rendu de PDF"
+
+
+def test_pas_plus_de_deux_rendus_de_pdf_a_la_fois(monkeypatch):
+    import asyncio
+    import threading
+    import time
+
+    import httpx
+
+    import webapp.facture_pdf as fp
+    from webapp.main import app
+
+    monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
+    en_cours, pic, verrou = [0], [0], threading.Lock()
+
+    def rendu(data):
+        with verrou:
+            en_cours[0] += 1
+            pic[0] = max(pic[0], en_cours[0])
+        time.sleep(0.2)
+        with verrou:
+            en_cours[0] -= 1
+        return b"%PDF-essai"
+
+    monkeypatch.setattr(fp, "facture_pdf", rendu)
+
+    async def rafale():
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8001") as c:
+            return await asyncio.gather(*(c.get("/invoice/generer-demo") for _ in range(6)))
+
+    reponses = asyncio.run(rafale())
+    assert [r.status_code for r in reponses] == [200] * 6
+    assert pic[0] == fp.RENDUS_SIMULTANES == 2, f"{pic[0]} rendus simultanés"

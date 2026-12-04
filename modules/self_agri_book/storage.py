@@ -23,6 +23,8 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+import selffarm_env
+
 log = logging.getLogger("self_agri_book.storage")
 
 # Localisation base SQLite : var XDG ou défaut /opt/selffarm-lite/data/compta.db
@@ -725,6 +727,42 @@ def montant_valide(valeur, nom: str = "montant") -> Decimal:
     return d
 
 
+# En démonstration, toute route est ouverte à l'anonyme — c'est ce que la démonstration est.
+# Au-delà de ce plafond, plus rien ne s'écrit en comptabilité : la démonstration montre encore
+# ses factures et ses pages, elle n'ajoute plus d'écriture. Le contrôle est ici, où toute
+# écriture passe : posé une première fois sur le seul chemin de la facture, il laissait écrire
+# quatre autres routes (vente rapide, achat, relevé importé, saisie libre), mesuré par les deux
+# relectures du lot 0.5.0. `POST /compta/reset-demo` purge tout.
+ECRITURES_DEMO_MAX = 300
+
+
+class PlafondDemonstration(RuntimeError):
+    """La démonstration a atteint son plafond d'écritures : rien n'est écrit."""
+
+
+def _nb_ecritures() -> int:
+    with _conn() as c:
+        return c.execute("SELECT COUNT(*) FROM ecritures_comptables").fetchone()[0]
+
+
+def _refuser_au_dela_du_plafond() -> None:
+    """En démonstration, lève si le plafond est atteint — ou si le compte n'est pas mesurable :
+    un contrôle qui n'a pas eu lieu ne vaut pas une autorisation."""
+    if not selffarm_env.est_demo():
+        return
+    try:
+        nb = _nb_ecritures()
+    except Exception:
+        log.warning("Démonstration : plafond d'écritures non mesurable, aucune écriture", exc_info=True)
+        raise PlafondDemonstration("La démonstration n'a pas pu compter ses écritures : rien "
+                                   "n'a été écrit.") from None
+    if nb >= ECRITURES_DEMO_MAX:
+        log.info("Démonstration : %d écritures, plafond de %d atteint, aucune écriture",
+                 nb, ECRITURES_DEMO_MAX)
+        raise PlafondDemonstration(f"La démonstration a atteint son plafond de {ECRITURES_DEMO_MAX} "
+                                   "écritures : rien n'a été écrit.")
+
+
 def save_ecriture(
     *,
     date_operation: date,
@@ -778,6 +816,7 @@ def save_ecriture(
                 source_module, source_id, existing["id"],
             )
             return existing["id"], False
+    _refuser_au_dela_du_plafond()
 
     # Calcul du hash chaîne — payload canonical = données fonctionnelles, pas l'id
     hash_previous = _last_hash_chain()
