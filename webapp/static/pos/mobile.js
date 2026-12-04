@@ -1,4 +1,6 @@
-const APP_VERSION = document.body.dataset.version;
+// La version du PC n'est donnée qu'à un téléphone appairé (`demanderVersion`) : servie dans la
+// page, elle disait à tout visiteur du réseau quelle version attaquer.
+let APP_VERSION = '';
 
 // ============================================================
 // SelfPOS Mobile PWA — Single-page vanilla JS + IndexedDB
@@ -926,10 +928,14 @@ function renderSettings() {
     </div>
 
     <div style="text-align:center; padding:20px; color:var(--text-muted); font-size:11px;">
-      SelfPOS Mobile · PWA AGPL-3.0 · v${APP_VERSION}
+      <span id="version-pc">SelfPOS Mobile · PWA AGPL-3.0${APP_VERSION ? ' · v' + escapeHtml(APP_VERSION) : ''}</span>
     </div>
   `;
   renderStats();
+  if (!APP_VERSION) demanderVersion().then(v => {
+    const el = document.getElementById('version-pc');
+    if (v && el) el.textContent = `SelfPOS Mobile · PWA AGPL-3.0 · v${v}`;
+  });
 }
 
 async function renderStats() {
@@ -993,6 +999,16 @@ function octetsVersB64u(o, rembourre) {
   return rembourre ? s : s.replace(/=+$/, '');
 }
 function enTeteAppareil(coffre) { return {'X-SelfFarm-Appareil': coffre.appareil + '.' + coffre.secret}; }
+
+async function demanderVersion() {
+  const coffre = await dbGet('settings', 'vault');
+  if (!coffre || !coffre.value || !coffre.value.secret) return '';
+  try {
+    const r = await fetch('/api/pos/version', {headers: enTeteAppareil(coffre.value), cache: 'no-store'});
+    if (r.ok) APP_VERSION = (await r.json()).version || '';
+  } catch (e) { /* PC injoignable : la version attendra */ }
+  return APP_VERSION;
+}
 
 // Le code que ce téléphone affiche, et que la page du PC montre à côté de lui : l'exploitant
 // confirme l'appareil dont le code est celui de cet écran. Calculé comme

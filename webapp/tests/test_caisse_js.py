@@ -130,3 +130,9 @@ def test_un_refus_du_pc_efface_l_attente_et_le_dit(verdict, code):
 def test_l_attente_est_effacee_avant_l_accuse_de_reception(verdict):
     """Rangée, la clé rend l'attente sans objet : la garder relancerait une demande au retour."""
     assert verdict["erreur"]["appairage_a_la_recue"] is False
+
+
+def test_la_caisse_n_affiche_la_version_qu_appairee(verdict):
+    """Servie à tout visiteur du réseau, la version lui disait quelle version attaquer."""
+    assert "9.9.9-essai" in verdict["version_appaire"]
+    assert "9.9.9" not in verdict["version_inconnu"]

@@ -19,7 +19,9 @@ VOISIN = "fd12:3456:789a::7"
 # La surface ouverte au réseau, figée : l'élargir oblige à modifier cette liste, donc à le montrer.
 SURFACE = {("GET", "/pos/mobile"), ("GET", "/api/pos/health"), ("POST", "/api/pos/pair"),
            ("GET", "/api/pos/pair/cle"), ("POST", "/api/pos/pair/recue"), ("POST", "/api/pos/marche"),
-           ("GET", "/api/pos/backup/manifest"), ("GET", "/api/pos/backup/download"), ("GET", "/healthz")}
+           ("GET", "/api/pos/backup/manifest"), ("GET", "/api/pos/backup/download"), ("GET", "/healthz"),
+           # La version du PC, réservée à un appareil confirmé (relecture du lot 0.5.0).
+           ("GET", "/api/pos/version")}
 
 
 @pytest.fixture

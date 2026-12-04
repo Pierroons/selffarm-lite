@@ -830,3 +830,15 @@ def test_le_depot_reconnait_l_appareil_avant_de_lire_le_corps(telephone, monkeyp
     monkeypatch.setattr(route_pos, "_corps_json", espion)
     r = telephone.post("/api/pos/marche", content=b"{}", headers={"Content-Type": "application/json"})
     assert r.status_code == 401 and lus == []
+
+
+def test_la_version_n_est_donnee_qu_a_un_appareil_confirme(telephone, client):
+    from webapp import __version__
+    page = telephone.get("/pos/mobile")
+    assert page.status_code == 200 and __version__ not in page.text, "la page servie au réseau porte la version"
+    assert telephone.get("/api/pos/version").status_code == 401
+    appareil, _, _ = _presente(telephone)
+    assert telephone.get("/api/pos/version", headers=_qui(appareil)).status_code == 401, "non confirmé"
+    client.post(f"/pos/coffre/appareils/{appareil}/confirmer")
+    r = telephone.get("/api/pos/version", headers=_qui(appareil))
+    assert r.status_code == 200 and r.json() == {"version": __version__}

@@ -62,6 +62,7 @@ function bac(reponses, {coffre = false, appareil = 'a1'} = {}) {
       journal.fetch.push(url);
       if (url.endsWith('/api/pos/pair/recue')) { journal.appairage_a_la_recue = 'appairage' in store; return {ok: true, status: 200}; }
       if (url.endsWith('/api/pos/health')) throw new TypeError('NetworkError');
+      if (url.endsWith('/api/pos/version')) return {ok: true, status: 200, json: async () => ({version: '9.9.9-essai'})};
       if (url.includes('/api/pos/backup')) return {ok: false, status: 503, json: async () => ({})};
       if (url.endsWith('/api/pos/pair')) return {ok: true, status: 200, json: async () => ({appareil, en_attente: true})};
       const r = reponses[Math.min(n++, reponses.length - 1)];
@@ -156,6 +157,14 @@ async function main() {
     const reste = await ctx.dbGet('settings', 'appairage');
     v['refus' + code] = {efface: !reste, coffre: journal.put.includes('vault'),
                          dit: journal.toasts.some(m => m.includes('rescanne'))};
+  }
+  for (const appaire of [false, true]) {
+    const {ctx, elements} = bac([202], {coffre: true});
+    vm.runInContext("renderStats = async () => {}; APP_VERSION = '';", ctx);
+    if (appaire) await vm.runInContext("dbPut('settings', {key: 'vault', value: {appareil: 'a1', secret: 's'.repeat(43)}})", ctx);
+    vm.runInContext('renderSettings()', ctx);
+    for (let k = 0; k < 20; k++) await tic();
+    v[appaire ? 'version_appaire' : 'version_inconnu'] = (elements['version-pc'] || {}).textContent || '';
   }
   console.log(JSON.stringify(v));
 }

@@ -730,11 +730,16 @@ async def pos_session_chargement(request: Request, session_id: int):
 
 @router_telephone.get("/pos/mobile", response_class=HTMLResponse)
 async def pos_mobile(request: Request):
-    """PWA mobile autonome — single-page, IndexedDB, offline-first."""
-    return templates.TemplateResponse(
-        request, "pos/mobile.html",
-        {"version": __version__},
-    )
+    """PWA mobile autonome — single-page, IndexedDB, offline-first. La page ne porte pas la
+    version : servie à tout visiteur du réseau, elle lui disait quelle version attaquer."""
+    return templates.TemplateResponse(request, "pos/mobile.html", {})
+
+
+@router_telephone.get("/api/pos/version")
+async def api_pos_version(request: Request):
+    """La version du PC, pour un téléphone appairé et confirmé seulement."""
+    _appareil_ou_refus(request)
+    return JSONResponse({"version": __version__})
 
 
 @router.get("/pos/stats", response_class=HTMLResponse)
