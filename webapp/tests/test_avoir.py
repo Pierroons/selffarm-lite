@@ -212,6 +212,8 @@ def test_l_avoir_reprend_la_date_de_sa_facture_et_n_a_ni_echeance_ni_iban(client
     texte = _texte(r)
     assert f"Avoir sur la facture {facture} du {date.today().strftime('%d/%m/%Y')}" in texte
     assert "Échéance" not in texte and "IBAN" not in texte
+    # Mutant survivant des deux relectures du lot 0.5.0 : rien ne tenait ce que l'avoir ne porte plus.
+    assert "Pénalités de retard" not in texte and "Mode de paiement" not in texte
 
 
 def test_une_vraie_facture_n_imprime_ni_iban_fictif_ni_promesse_factur_x(client):
