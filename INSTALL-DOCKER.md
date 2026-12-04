@@ -175,7 +175,8 @@ garde tout, le téléphone ne reçoit que sa caisse.
 
 > ⚠️ **Le réseau sur lequel tu l'ouvres doit être à toi.** Le réseau ne reçoit que la caisse du téléphone,
 > mais SelfFarm n'a pas de mot de passe et le réseau local n'est pas chiffré : sur un wifi partagé —
-> marché, coopérative, gîte, café —, qui l'écoute peut se faire passer pour ton téléphone. Au marché,
+> marché, coopérative, gîte, café —, qui l'écoute peut se faire passer pour ton téléphone, et lire les
+> ventes qu'il dépose, montants et noms de clients compris. Au marché,
 > passe par le partage 4G de ton téléphone ou le hotspot de ton PC.
 
 > ⚠️ **Sous Docker, ne compte pas sur le pare-feu (ufw) pour refermer un port** : Docker écrit ses règles

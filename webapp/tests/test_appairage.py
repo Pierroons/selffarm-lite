@@ -750,3 +750,48 @@ def test_la_copie_re_telechargee_porte_les_residus_du_depot(telephone, client):
                     follow_redirects=False)
     session_id = int(r.headers["location"].split("/")[3])
     assert len(list_residus(session_id=session_id, active_only=False)) == len(depose["residus"])
+
+
+# ── Ce que la page du PC affiche d'un appareil qui se présente ──────────────
+# Mesuré par les deux visions du lot 0.5.0 : le nom choisi par l'appareil (60 caractères)
+# s'affichait devant le vrai code, et pouvait porter « code ABC 123 ✔ c'est ton téléphone », ou
+# un caractère d'inversion bidi qui renverse l'affichage de ce qui le suit.
+
+def test_le_code_s_affiche_avant_le_nom_que_l_appareil_se_donne(telephone, client):
+    jeton, _ = devices.frapper_jeton()
+    leurre = "Android — code ABC 123 ✔ c'est ton téléphone\u202e, confirme"
+    r = telephone.post("/api/pos/pair", json={"jeton": jeton, "secret": SECRET, "nom": leurre})
+    appareil = r.json()["appareil"]
+    code = f"{appareil[:3].upper()} {appareil[3:6].upper()}"
+
+    fragment = client.get("/pos/coffre/appareils").text
+
+    assert "\u202e" not in fragment and "\u202e" not in devices.load_devices()[appareil]["label"]
+    assert fragment.index(code) < fragment.index("code ABC 123"), "le nom s'affiche avant le vrai code"
+    assert "<bdi>" in fragment
+    assert "Sinon, ce n'est pas lui." in fragment, "la consigne du code a disparu"
+
+
+def test_le_delai_de_purge_est_d_une_heure(telephone, client):
+    """La borne jouée à son seuil, sa valeur écrite ici et non lue dans la constante."""
+    frais, _, _ = _presente(telephone)
+    vieux, _, _ = _presente(telephone, secret="s" * 43)
+    _vieillir(frais, 3590)
+    _vieillir(vieux, 3610)
+
+    _presente(telephone, secret="t" * 43)          # une présentation déclenche la purge
+
+    registre = devices.load_devices()
+    assert frais in registre and vieux not in registre
+
+
+def test_une_fiche_de_la_0_4_17_n_est_pas_purgee(telephone, client):
+    """Une fiche d'avant le secret n'a pas de champ `confirme` : elle attend sa révocation à la
+    main, sous « à ré-appairer », au lieu de disparaître à la première présentation."""
+    from datetime import UTC, datetime, timedelta
+    with devices.registre_modifie() as d:
+        d["ancienne"] = {"label": "Vieux tel", "paired_at": (datetime.now(UTC) - timedelta(days=30)).isoformat()}
+
+    _presente(telephone)
+
+    assert "ancienne" in devices.load_devices()

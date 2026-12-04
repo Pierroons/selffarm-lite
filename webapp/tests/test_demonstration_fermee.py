@@ -272,3 +272,30 @@ def test_pas_plus_de_deux_rendus_de_pdf_a_la_fois(monkeypatch):
     reponses = asyncio.run(rafale())
     assert [r.status_code for r in reponses] == [200] * 6
     assert pic[0] == fp.RENDUS_SIMULTANES == 2, f"{pic[0]} rendus simultanés"
+
+
+def test_au_dela_du_plafond_la_caisse_n_ecrit_pas(client, monkeypatch):
+    """Les deux routes que le renvoi croisé a ajoutées : la clôture d'une session de caisse et
+    l'import d'un marché écrivent leur vente agrégée, et passaient le plafond."""
+    import json
+
+    from self_agri_book import storage
+    from self_pos import storage as pos
+    monkeypatch.setattr(selffarm_env, "est_demo", lambda: True)
+    session = pos.create_session(AUJOURD_HUI, "Marché plafonné")
+    pos.save_vente(session_id=session["id"], lignes=[], total_ttc=5.0, mode_paiement="especes")
+    monkeypatch.setattr(storage, "ECRITURES_DEMO_MAX", 0)
+    avant = len(storage.list_ecritures())
+
+    cloture = client.post(f"/pos/sessions/{session['id']}/cloturer", follow_redirects=False)
+    marche = {"format": "selffarm-pos-marche",
+              "session": {"date_marche": AUJOURD_HUI, "lieu": "Marché importé plafonné"},
+              "ventes": [{"lignes": [], "total_ttc": 3.0, "mode_paiement": "especes"}]}
+    importe = client.post("/pos/import-marche", files={"file": ("m.json", json.dumps(marche).encode())},
+                          follow_redirects=False)
+
+    assert len(storage.list_ecritures()) == avant
+    assert (cloture.status_code, importe.status_code) == (429, 429), (cloture.text[:120], importe.text[:120])
+    assert pos.get_session(session["id"])["statut"] == "ouverte"
+    assert not [s for s in pos.list_sessions() if s["lieu"] == "Marché importé plafonné"], \
+        "l'import refusé a laissé sa session"

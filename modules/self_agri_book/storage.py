@@ -731,8 +731,9 @@ def montant_valide(valeur, nom: str = "montant") -> Decimal:
 # Au-delà de ce plafond, plus rien ne s'écrit en comptabilité : la démonstration montre encore
 # ses factures et ses pages, elle n'ajoute plus d'écriture. Le contrôle est ici, où toute
 # écriture passe : posé une première fois sur le seul chemin de la facture, il laissait écrire
-# quatre autres routes (vente rapide, achat, relevé importé, saisie libre), mesuré par les deux
-# relectures du lot 0.5.0. `POST /compta/reset-demo` purge tout.
+# six autres routes (vente rapide, achat, relevé importé, saisie libre, clôture d'une session de
+# caisse, import d'un marché), mesuré par les deux relectures du lot 0.5.0 et leur renvoi croisé.
+# `POST /compta/reset-demo` purge tout.
 ECRITURES_DEMO_MAX = 300
 
 

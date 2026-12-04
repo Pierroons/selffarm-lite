@@ -35,9 +35,20 @@ def _port_libre() -> int:
 @pytest.fixture(scope="module")
 def serveur(tmp_path_factory):
     """Un vrai uvicorn, en situation `reseau` avec un nom déclaré : tout autre nom est refusé."""
+    yield from _lancer(tmp_path_factory, "reseau")
+
+
+@pytest.fixture(scope="module")
+def caisse(tmp_path_factory):
+    """Un vrai uvicorn en situation `relais` : sous le nom déclaré, toute requête, celles de la
+    boucle locale comprises, reçoit l'application du téléphone — celle que joint un voisin."""
+    yield from _lancer(tmp_path_factory, "relais")
+
+
+def _lancer(tmp_path_factory, situation):
     donnees = tmp_path_factory.mktemp("drainage")
     port = _port_libre()
-    env = {**os.environ, "SELFFARM_ENV": "prod", "SELFFARM_SITUATION": "reseau",
+    env = {**os.environ, "SELFFARM_ENV": "prod", "SELFFARM_SITUATION": situation,
            "SELFFARM_HOST": "127.0.0.1", "SELFFARM_PORT": str(port),
            "SELFFARM_NOMS": NOM_DECLARE, "SELFFARM_CONTENEUR": "",
            "SELFFARM_DATA_DIR": str(donnees), "SELFFARM_COMPTA_DB": str(donnees / "compta.db"),
@@ -64,10 +75,11 @@ def serveur(tmp_path_factory):
             p.kill()
 
 
-def _pousse(port: int, hote: str) -> tuple[int, bytes]:
+def _pousse(port: int, hote: str, ligne: str = "POST /compta") -> tuple[int, bytes]:
     """Annonce un gros corps, l'envoie par tranches, et rend (octets acceptés, réponse)."""
     tranche = b"x" * 65536
-    requete = (f"POST /compta HTTP/1.1\r\nHost: {hote}:{port}\r\n"
+    requete = (f"{ligne} HTTP/1.1\r\nHost: {hote}:{port}\r\n"
+               f"Origin: http://{hote}:{port}\r\n"
                f"Content-Type: application/x-www-form-urlencoded\r\n"
                f"Content-Length: {ANNONCE}\r\n\r\n").encode()
     envoyes, reponse = 0, b""
@@ -129,3 +141,35 @@ def test_le_temoin_un_client_accepte_est_bien_servi(serveur):
 
     assert b"200" in recu.split(b"\r\n", 1)[0], recu[:200]
     assert b'"status":"ok"' in recu.replace(b" ", b""), recu[-200:]
+
+
+# ── Les refus de la caisse elle-même ────────────────────────────────────────
+# Mesuré par les deux relectures du lot 0.5.0 : la garde fermait ses refus, pas l'application du
+# téléphone. Un 401 sans secret d'appareil, un 404, un 405, et un GET qui annonce un corps
+# faisaient lire 64 Mio, puis la connexion resservait.
+
+@pytest.mark.parametrize("ligne, attendu", [
+    ("POST /api/pos/marche", b"401"),          # sans secret d'appareil
+    ("POST /api/pos/route-absente", b"404"),
+    ("POST /pos/mobile", b"405"),
+    ("GET /api/pos/health", b"400"),           # une lecture n'a pas de corps : la garde refuse
+])
+def test_un_refus_de_la_caisse_ne_fait_pas_ingerer_son_corps(caisse, ligne, attendu):
+    envoyes, reponse = _pousse(caisse, NOM_DECLARE, ligne)
+
+    assert attendu in reponse.split(b"\r\n", 1)[0], (ligne, reponse[:200])
+    assert b"connection: close" in reponse.lower(), f"{ligne} garde la connexion vivante"
+    assert envoyes <= PLAFOND_TOLERE, f"{ligne} : {envoyes / 1048576:.1f} Mio ingérés"
+
+
+def test_le_temoin_la_caisse_repond_a_une_lecture_sans_corps(caisse):
+    s = socket.create_connection(("127.0.0.1", caisse), timeout=30)
+    try:
+        s.sendall(f"GET /api/pos/health HTTP/1.1\r\nHost: {NOM_DECLARE}:{caisse}\r\n"
+                  f"Connection: close\r\n\r\n".encode())
+        recu = b""
+        while bout := s.recv(65536):
+            recu += bout
+    finally:
+        s.close()
+    assert b"200" in recu.split(b"\r\n", 1)[0], recu[:200]

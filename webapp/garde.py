@@ -59,6 +59,7 @@ EN_TETES_DE_RELAIS = (b"forwarded", b"x-forwarded-for", b"x-forwarded-host", b"x
                       b"x-real-ip", b"via")
 # `0.0.0.0` est ici un nom d'appel — l'adresse qu'affiche le serveur et que l'on clique —, pas une écoute.
 HOTES_DE_LA_MACHINE = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0"})
+METHODES_SANS_CORPS = frozenset({"GET", "HEAD", "DELETE", "OPTIONS"})
 
 
 @dataclass(frozen=True)
@@ -226,6 +227,13 @@ class Garde:
             log.info("refus %s : %s (%s %s, pair %s)", verdict.statut, verdict.motif,
                      scope["method"], pour_le_journal(scope.get("path")), pour_le_journal(pair))
             await _refuser(send, verdict)
+            return
+        # Aucune route ne lit le corps d'une requête de lecture. Annoncé, il se faisait lire en
+        # entier — 64 Mio sur `GET /api/pos/health`, mesuré par une relecture du lot 0.5.0 —,
+        # alors que le refus, lui, ferme la connexion sans rien lire.
+        if scope["method"] in METHODES_SANS_CORPS and (
+                en_tetes.get(b"transfer-encoding") or en_tetes.get(b"content-length", b"").strip() not in (b"", b"0")):
+            await _refuser(send, Verdict(400, "corps inattendu sur une requête de lecture"))
             return
         scope.setdefault("state", {})["machine"] = verdict.machine
         if not verdict.reduite:

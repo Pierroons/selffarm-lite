@@ -142,3 +142,26 @@ def test_le_readme_decrit_les_trois_situations():
                     "SELFFARM_CONTENEUR=1", "421", "seule caisse"):
         assert attendu in texte, f"le README ne dit plus : {attendu!r}"
     assert "lit et modifie ta compta" not in texte
+
+
+# ── Ce que l'écouteur lit ───────────────────────────────────────────────────
+# Relevé par une relecture indépendante du lot 0.5.0 : le marché déposé (ventes, montants, noms de
+# clients) traverse le réseau en clair, et aucun texte ne le disait.
+
+@pytest.mark.parametrize("cible", [MODE_MARCHE, INSTALL_DOCKER, README], ids=lambda p: p.name)
+def test_le_texte_dit_que_l_ecouteur_lit_les_ventes_deposees(cible):
+    texte = _bloc_d_alerte() if cible == MODE_MARCHE else _lit(cible)
+    assert re.search(r"lire\s+les\s+(?:>\s*)?ventes", texte), f"{cible.name} ne dit plus que les ventes se lisent"
+    assert re.search(r"noms\s+de\s+(?:>\s*)?clients", texte), f"{cible.name} ne dit plus que les noms de clients passent"
+
+
+def test_la_page_d_appairage_dit_que_l_ecouteur_lit_les_marches(client, monkeypatch):
+    assert "Il lit aussi les marchés que le téléphone dépose" in _page(client, monkeypatch, "reseau")
+
+
+def test_le_readme_ne_promet_pas_une_caisse_hors_ligne_qui_ne_se_rouvre_pas():
+    """En http://, aucun service worker ne s'installe (mesuré le 02/12/2026 sur un vrai
+    téléphone) : la caisse continue sans réseau tant que sa page reste ouverte, pas au-delà."""
+    texte = _lit(README)
+    assert not re.search(r"hors[- ]ligne", texte, re.IGNORECASE), "le README promet une caisse hors ligne"
+    assert texte.count("tant que sa page reste ouverte") == 2, "les deux descriptions de la caisse portent la condition"

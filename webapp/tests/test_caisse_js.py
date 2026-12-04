@@ -109,3 +109,24 @@ def test_les_reglages_disent_quel_pc_repond_sans_champ_mort(verdict):
     assert "http://pc.invalid:8003" in r, "les réglages ne disent plus quel PC répond"
     # D'autres champs sont légitimes (l'import du catalogue) : c'est le champ d'adresse qui ne l'est plus.
     assert 'type="url"' not in r and "pcUrlInput" not in r, "un champ d'adresse revient alors que rien ne le lit"
+
+
+# ── Ce que le PC répond, et ce que la caisse en fait ────────────────────────
+# Mesuré par les deux relectures du lot 0.5.0 : une erreur HTTP du PC (500, 403…) arrêtait
+# l'attente sans un mot, et aucun scénario ne jouait les refus 401 et 410.
+
+def test_une_erreur_du_pc_n_arrete_plus_l_attente_en_silence(verdict):
+    v = verdict["erreur"]
+    assert v["avis"] == 1, "trois erreurs d'affilée doivent prévenir une fois"
+    assert v["coffre"], "l'attente s'est arrêtée sur l'erreur au lieu de réessayer"
+
+
+@pytest.mark.parametrize("code", ["401", "410"])
+def test_un_refus_du_pc_efface_l_attente_et_le_dit(verdict, code):
+    v = verdict["refus" + code]
+    assert v["efface"] and v["dit"] and not v["coffre"], v
+
+
+def test_l_attente_est_effacee_avant_l_accuse_de_reception(verdict):
+    """Rangée, la clé rend l'attente sans objet : la garder relancerait une demande au retour."""
+    assert verdict["erreur"]["appairage_a_la_recue"] is False

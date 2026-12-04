@@ -31,8 +31,8 @@ id = "self_pos"
 nom = "self-pos"
 dossier = "modules/self_pos"
 catalogue = "pos"
-resume.fr = "caisse de marché sur PC et mobile hors ligne, à l'unité ou au poids, reportée au hub compta"
-resume.en = "market checkout on PC and offline mobile, by unit or weight, posted to the accounting hub"
+resume.fr = "caisse de marché sur PC et mobile — sans réseau tant que sa page reste ouverte —, à l'unité ou au poids, reportée au hub compta"
+resume.en = "market checkout on PC and mobile — offline while its page stays open —, by unit or weight, posted to the accounting hub"
 
 [[module]]
 id = "self_pa"

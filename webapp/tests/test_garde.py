@@ -550,6 +550,7 @@ def test_une_ecoute_large_hors_conteneur_annonce_l_absence_de_mot_de_passe():
     assert "Pas de mot de passe" in large.stdout
     assert "WiFi du lieu" in large.stdout and "partage 4G" in large.stdout
     assert "ne reçoit que la caisse" in large.stdout and "lit et modifie" not in large.stdout
+    assert "lire les ventes qu'il dépose" in large.stdout, "l'écoute des marchés déposés n'est plus dite"
     assert "Pas de mot de passe" not in locale.stdout, "annoncé alors que rien n'est ouvert"
     # Un frontal sert ailleurs qu'au marché, et ne sert que la caisse, à tous.
     relais = _demarre(SELFFARM_HOST="0.0.0.0", SELFFARM_SITUATION="relais")

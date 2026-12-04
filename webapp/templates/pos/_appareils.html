@@ -6,9 +6,13 @@
   {% for id, d in devices.items() %}
   <div style="display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid var(--border-subtle); font-size:12px; color:var(--text-primary);">
     <span>📱</span>
-    <span style="flex:1;">{{ d.label }}
-      {% if not d.empreinte %}<em style="color:var(--warm-amber);"> — à ré-appairer</em>
-      {% elif not d.confirme %}<em style="color:var(--warm-amber);"> — vient de se présenter sous le code <strong style="font-family:monospace; font-style:normal; letter-spacing:1px;">{{ id|code_appareil }}</strong> : ton téléphone affiche-t-il ce code ? Sinon, ce n'est pas lui.</em>{% endif %}
+    {# Le code d'abord : le nom vient de l'appareil qui se présente, et un nom comme « code ABC 123
+       ✔ c'est ton téléphone » s'affichait devant le vrai code (mesuré par une relecture du lot
+       0.5.0). <bdi> l'isole du texte qui l'entoure. #}
+    <span style="flex:1;">
+      {% if d.empreinte and not d.confirme %}<em style="color:var(--warm-amber);">Un appareil vient de se présenter sous le code <strong style="font-family:monospace; font-style:normal; letter-spacing:1px;">{{ id|code_appareil }}</strong> : ton téléphone affiche-t-il ce code ? Sinon, ce n'est pas lui.</em>
+      <span style="display:block; font-size:11px; color:var(--text-muted);">Nom qu'il se donne : <bdi>{{ d.label }}</bdi></span>
+      {% else %}<bdi>{{ d.label }}</bdi>{% if not d.empreinte %}<em style="color:var(--warm-amber);"> — à ré-appairer</em>{% endif %}{% endif %}
     </span>
     <span style="font-size:10.5px; color:var(--text-muted);">{{ d.paired_at|heure_locale }}{% if d.last_seen %} · vu {{ d.last_seen|heure_locale }}{% endif %}</span>
     {% if d.empreinte and not d.confirme %}

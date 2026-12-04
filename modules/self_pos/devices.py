@@ -46,6 +46,7 @@ import os
 import secrets
 import tempfile
 import time
+import unicodedata
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -194,7 +195,9 @@ def purger_avortes(d: dict) -> list[str]:
     limite = datetime.now(UTC).timestamp() - DELAI_CONFIRMATION_S
     morts = []
     for appareil, fiche in d.items():
-        if not isinstance(fiche, dict) or fiche.get("confirme"):
+        # Une fiche sans le champ `confirme` vient de la 0.4.17 : elle attend d'être révoquée à
+        # la main (« à ré-appairer »), pas d'être purgée sans qu'on l'ait vue.
+        if not isinstance(fiche, dict) or fiche.get("confirme", True):
             continue
         try:
             pose = datetime.fromisoformat(fiche["paired_at"]).timestamp()
@@ -205,6 +208,15 @@ def purger_avortes(d: dict) -> list[str]:
     for appareil in morts:
         del d[appareil]
     return morts
+
+
+def _nom_lisible(nom) -> str:
+    """Le nom qu'un appareil se donne, sans caractère de contrôle ni de mise en forme : un U+202E
+    (inversion bidi) renversait l'affichage de ce qui le suit sur la page du PC."""
+    if not isinstance(nom, str):
+        return "Téléphone"
+    propre = "".join(c for c in nom if unicodedata.category(c) not in ("Cc", "Cf")).strip()[:60]
+    return propre or "Téléphone"
 
 
 def inscrire_appareil(secret, nom="", masque: bytes = b"") -> str:
@@ -219,7 +231,7 @@ def inscrire_appareil(secret, nom="", masque: bytes = b"") -> str:
             raise ValueError(f"déjà {APPAREILS_MAX} appareils : révoques-en un sur le PC")
         d[appareil] = {
             "paired_at": datetime.now(UTC).isoformat(),
-            "label": (nom if isinstance(nom, str) and nom.strip() else "Téléphone").strip()[:60],
+            "label": _nom_lisible(nom),
             "last_seen": None,
             "empreinte": _empreinte(secret),
             "confirme": False,

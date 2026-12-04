@@ -1055,14 +1055,17 @@ async function attendreConfirmation() {
       await new Promise(ok => setTimeout(ok, 2000));
       continue;
     }
-    rates = 0;
-    if (r.status === 202) { await new Promise(ok => setTimeout(ok, 2000)); continue; }
+    if (r.status === 202) { rates = 0; await new Promise(ok => setTimeout(ok, 2000)); continue; }
     if (r.status === 401 || r.status === 410) {             // refusé sur le PC, ou clé déjà remise
       await dbDelete('settings', 'appairage');
       toast('Appairage refusé ou périmé : rescanne un QR sur le PC.', 'warn', 5000);
       return;
     }
-    if (!r.ok) return;
+    if (!r.ok) {                                            // le PC répond par une erreur : on réessaie, en le disant
+      if (++rates === 3) toast(`Le PC répond par une erreur (${r.status}) : j'attends encore la confirmation…`, 'warn', 4000);
+      await new Promise(ok => setTimeout(ok, 2000));
+      continue;
+    }
     const data = await r.json();
     const masquee = b64uVersOctets(data.coffre_masque), masque = b64uVersOctets(a.masque);
     const cle = octetsVersB64u(masquee.map((o, k) => o ^ masque[k]), true);

@@ -13,7 +13,7 @@ applicatif qui repose sur les 3 piliers » (identité / droit / sécurité).
 |---|---|:---:|
 | [`self-agri-book`](modules/self_agri_book) | hub compta central — journal, bilan, compte de résultat, export FEC | disponible |
 | [`self-invoice`](webapp/routes/invoice.py) | factures et avoirs en PDF pour trois régimes : franchise, micro-BA, réel (Factur-X prévu) | disponible |
-| [`self-pos`](modules/self_pos) | caisse de marché sur PC et mobile hors ligne, à l'unité ou au poids, reportée au hub compta | disponible |
+| [`self-pos`](modules/self_pos) | caisse de marché sur PC et mobile — sans réseau tant que sa page reste ouverte —, à l'unité ou au poids, reportée au hub compta | disponible |
 | [`self-pa`](modules/self_pa) | factures fournisseurs reçues par plateforme agréée, contrôlées, imputées après validation | disponible |
 | [`self-dnja`](modules/self_dnja) | prévisionnel DNJA sur quatre ans et dossier PDF pour la CDOA | disponible |
 | [`self-aid`](modules/self_aid) | catalogue des aides publiques, tiré de sources officielles | disponible |
@@ -70,7 +70,7 @@ le bilan, le compte de résultat et le FEC DGFIP.
 
 ![SelfPOS — caisse de marché PC + mobile](docs/screenshots/pos-caisse-marche.png)
 
-*SelfPOS — la même caisse sur PC (gestion à la ferme) et sur mobile (encaissement au marché, hors-ligne). Vente à l'unité ou au poids.*
+*SelfPOS — la même caisse sur PC (gestion à la ferme) et sur mobile (encaissement au marché : elle continue sans réseau tant que sa page reste ouverte ; la rouvrir demande le PC, tant que la caisse n'est pas servie en HTTPS). Vente à l'unité ou au poids.*
 
 ![SelfAgriBook — hub compta](docs/screenshots/compta-hub.png)
 
@@ -129,7 +129,8 @@ lancement, et il refuse de démarrer une écoute ouverte au réseau sans elle.
 - **Sous Docker**, l'image se déclare elle-même (`SELFFARM_CONTENEUR=1`), et c'est la publication
   du port sur `127.0.0.1` qui ferme : voir [INSTALL-DOCKER.md](INSTALL-DOCKER.md).
 - **Sur le réseau local**, le réseau n'est pas chiffré : sur un wifi partagé, qui l'écoute peut se
-  faire passer pour ton téléphone. Sers la caisse sur un réseau à toi — au marché, le partage 4G
+  faire passer pour ton téléphone, et lire les ventes qu'il dépose, montants et noms de clients
+  compris. Sers la caisse sur un réseau à toi — au marché, le partage 4G
   du téléphone ou le hotspot du PC.
 
 ## Routes webapp live

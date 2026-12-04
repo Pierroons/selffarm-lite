@@ -17,8 +17,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
 # Ajoute modules/ au path pour import self_dnja, self_aid
@@ -305,6 +307,16 @@ app_telephone = FastAPI(title="SelfFarm-Lite — caisse du téléphone", version
                         docs_url=None, redoc_url=None, openapi_url=None)
 
 
+@app_telephone.exception_handler(StarletteHTTPException)
+async def _refus_qui_ferme(request: Request, exc: StarletteHTTPException):
+    """Chaque refus de la caisse ferme la connexion : gardée vivante, elle obligeait le serveur à
+    lire tout le corps annoncé avant de la resservir — 64 Mio pour un 401, 404 ou 405 sans
+    secret d'appareil, mesuré par les deux relectures du lot 0.5.0."""
+    reponse = await http_exception_handler(request, exc)
+    reponse.headers["Connection"] = "close"
+    return reponse
+
+
 @app_telephone.get("/healthz", include_in_schema=False)
 def healthz_telephone():
     return {"status": "ok"}
@@ -412,8 +424,8 @@ def main_cli():
     if large and not conteneur and situation == "reseau":
         print("  ⚠  Pas de mot de passe. Le réseau ne reçoit que la caisse du téléphone, mais il "
               "n'est pas chiffré :", flush=True)
-        print("     sur un réseau partagé, qui l'écoute peut se faire passer pour ton téléphone.",
-              flush=True)
+        print("     sur un réseau partagé, qui l'écoute peut se faire passer pour ton téléphone et lire "
+              "les ventes qu'il dépose.", flush=True)
         print("     Au marché, passe par le partage 4G du tel ou le hotspot du PC, jamais par "
               "le WiFi du lieu.", flush=True)
     elif large and not conteneur and not selffarm_env.est_demo():

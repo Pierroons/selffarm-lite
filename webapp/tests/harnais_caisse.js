@@ -60,7 +60,7 @@ function bac(reponses, {coffre = false, appareil = 'a1'} = {}) {
     syncBackup: () => {},
     fetch: async (url) => {
       journal.fetch.push(url);
-      if (url.endsWith('/api/pos/pair/recue')) return {ok: true, status: 200};
+      if (url.endsWith('/api/pos/pair/recue')) { journal.appairage_a_la_recue = 'appairage' in store; return {ok: true, status: 200}; }
       if (url.endsWith('/api/pos/health')) throw new TypeError('NetworkError');
       if (url.includes('/api/pos/backup')) return {ok: false, status: 503, json: async () => ({})};
       if (url.endsWith('/api/pos/pair')) return {ok: true, status: 200, json: async () => ({appareil, en_attente: true})};
@@ -143,6 +143,19 @@ async function main() {
     vm.runInContext('renderStats = async () => {};', ctx);   // hors du sujet : la carte de connexion
     vm.runInContext('renderSettings()', ctx);
     v.reglages = (elements.content || {}).innerHTML || '';
+  }
+  {
+    const {ctx, journal} = bac([202, 500, 500, 500, 200]);
+    await vm.runInContext('reprendreAppairage()', ctx);
+    v.erreur = {avis: journal.toasts.filter(m => m.includes('erreur (500)')).length,
+                coffre: journal.put.includes('vault'), appairage_a_la_recue: journal.appairage_a_la_recue};
+  }
+  for (const code of [401, 410]) {
+    const {ctx, journal} = bac([202, code]);
+    await vm.runInContext('reprendreAppairage()', ctx);
+    const reste = await ctx.dbGet('settings', 'appairage');
+    v['refus' + code] = {efface: !reste, coffre: journal.put.includes('vault'),
+                         dit: journal.toasts.some(m => m.includes('rescanne'))};
   }
   console.log(JSON.stringify(v));
 }
