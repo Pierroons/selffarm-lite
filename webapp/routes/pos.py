@@ -850,16 +850,34 @@ CORPS_APPAIRAGE_MAX = 4096
 DEPOT_MARCHE_MAX = IMPORT_MARCHE_MAX
 
 
+_FERMER = {"Connection": "close"}      # un refus ne laisse pas le serveur vider le reste du corps
+
+
 async def _corps_json(request: Request, plafond: int):
     """Le corps JSON d'une requête du téléphone, de longueur annoncée et bornée : hors de
-    la machine, rien n'est lu sans plafond."""
+    la machine, rien n'est lu sans plafond.
+
+    La borne ne dépend plus du lecteur HTTP qui sert l'application. Mesuré le 04/12/2026 en
+    voisin du réseau, avec `Content-Length: 2` et un corps envoyé par morceaux : `httptools`
+    refuse d'entrée, mais `h11` laissait passer, et la route lisait 64 Mio en 11 s avant de
+    répondre 400 (la relecture indépendante du lot 0.5.0 a mesuré un pic de 290 Mo). La caisse
+    n'envoie jamais de corps par morceaux : il est refusé ; et le corps est lu morceau par
+    morceau, jamais au-delà de ce qui a été annoncé."""
+    if request.headers.get("transfer-encoding"):
+        raise HTTPException(status_code=411, detail="Longueur du corps requise", headers=_FERMER)
     annonce = request.headers.get("content-length", "")
     if not annonce.isdigit():
-        raise HTTPException(status_code=411, detail="Longueur du corps requise")
-    if int(annonce) > plafond:
-        raise HTTPException(status_code=413, detail="Corps trop gros")
+        raise HTTPException(status_code=411, detail="Longueur du corps requise", headers=_FERMER)
+    attendu = int(annonce)
+    if attendu > plafond:
+        raise HTTPException(status_code=413, detail="Corps trop gros", headers=_FERMER)
+    recu = bytearray()
+    async for morceau in request.stream():
+        recu += morceau
+        if len(recu) > attendu:
+            raise HTTPException(status_code=413, detail="Corps plus long qu'annoncé", headers=_FERMER)
     try:
-        donnees = json.loads(await request.body())
+        donnees = json.loads(bytes(recu))
     except (ValueError, RecursionError):
         raise HTTPException(status_code=400, detail="JSON invalide") from None
     if not isinstance(donnees, dict):

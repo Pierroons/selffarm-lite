@@ -685,3 +685,49 @@ def test_la_cle_n_est_dite_rangee_que_par_un_appareil_confirme(telephone):
     appareil, _, _ = _presente(telephone)
     assert telephone.post("/api/pos/pair/recue", headers=_qui(appareil)).status_code == 401
     assert "masque" in devices.load_devices()[appareil]
+
+
+# ── La borne des corps ne dépend pas du lecteur HTTP ────────────────────────
+# Mesuré le 04/12/2026 en voisin du réseau : un corps annonçant 2 octets mais envoyé par
+# morceaux était refusé d'entrée par `httptools`, le lecteur livré — mais `h11` le laissait
+# passer, et la route lisait 64 Mio en 11 s avant de répondre. Ces bancs jouent la route sans
+# lecteur HTTP : la borne doit tenir d'elle-même.
+
+def test_un_corps_ambigu_est_refuse_d_entree(telephone):
+    """Longueur annoncée ET envoi par morceaux : la caisse n'envoie jamais cela."""
+    r = telephone.post("/api/pos/pair", content=b'{"jeton": "x", "secret": "y"}',
+                       headers={"Content-Type": "application/json", "Transfer-Encoding": "chunked"})
+    assert r.status_code == 411, r.status_code
+    assert r.headers.get("connection") == "close", "le refus doit fermer, sinon le serveur vide le reste"
+
+
+def test_un_corps_plus_long_qu_annonce_n_est_pas_lu_au_dela():
+    import asyncio
+
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    lus = []
+
+    async def receive():
+        lus.append(1)
+        return {"type": "http.request", "body": b"x" * 4096, "more_body": len(lus) < 10_000}
+
+    scope = {"type": "http", "method": "POST", "path": "/api/pos/pair", "query_string": b"",
+             "headers": [(b"content-length", b"10"), (b"content-type", b"application/json")]}
+    with pytest.raises(HTTPException) as refus:
+        asyncio.run(route_pos._corps_json(Request(scope, receive), route_pos.CORPS_APPAIRAGE_MAX))
+
+    assert refus.value.status_code == 413
+    assert len(lus) == 1, f"{len(lus)} morceaux lus après le dépassement de la longueur annoncée"
+    assert refus.value.headers == {"Connection": "close"}
+
+
+@pytest.mark.parametrize("corps, entetes, attendu", [
+    (b"x" * 5000, {}, 413),
+    (b"{}", {"Transfer-Encoding": "chunked"}, 411),
+])
+def test_chaque_refus_de_corps_ferme_la_connexion(telephone, corps, entetes, attendu):
+    r = telephone.post("/api/pos/pair", content=corps, headers={"Content-Type": "application/json", **entetes})
+    assert r.status_code == attendu
+    assert r.headers.get("connection") == "close"
