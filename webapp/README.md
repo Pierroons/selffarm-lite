@@ -7,7 +7,7 @@ SelfFarm-Lite. Dark mode, léger, AGPL, self-hosted.
 
 ```bash
 cd selffarm-lite
-PYTHONPATH=modules:. .venv/bin/uvicorn webapp.main:app --reload --port 8001
+PYTHONPATH=modules:. SELFFARM_RELOAD=1 .venv/bin/python -m webapp.main
 ```
 
 Ouvre http://localhost:8001 dans ton navigateur.

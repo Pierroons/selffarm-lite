@@ -80,7 +80,7 @@ echo "    PYTHONPATH=modules .venv/bin/python -m self_dnja.cli --help"
 echo "    PYTHONPATH=modules .venv/bin/python -m self_aid.cli --help"
 echo
 echo "  Pour lancer l'interface web (dashboard, SelfPOS, compta) :"
-echo "    PYTHONPATH=modules .venv/bin/uvicorn webapp.main:app --port 8001"
+echo "    PYTHONPATH=modules:. .venv/bin/python -m webapp.main"
 echo "    → http://localhost:8001"
 echo
 echo "  Ou active le venv :"

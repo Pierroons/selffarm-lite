@@ -9,6 +9,7 @@ réel les traverse."""
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,14 @@ LANCEURS = [
     RACINE / "serve-lan.sh",
     RACINE / "README.md",
     RACINE / ".github" / "workflows" / "ci.yml",
+    RACINE / "install.sh",
+    RACINE / "scripts" / "run-demo-public.sh",
+    RACINE / "scripts" / "run-demo-client.sh",
+    RACINE / "webapp" / "README.md",
 ]
+
+# Le point d'entrée a seul le droit d'appeler uvicorn ; ce banc porte les formes qu'il cherche.
+HORS_BALAYAGE = {"webapp/main.py", "webapp/tests/test_lanceurs.py"}
 
 # Les séparateurs tolérés entre deux mots d'une commande : l'espace du shell, mais aussi la
 # virgule et les guillemets de la forme JSON d'un CMD Docker, et le guillemet fermant d'un
@@ -73,3 +81,21 @@ def test_le_balayage_reconnait_le_point_d_entree_sous_ses_trois_formes():
                   '"$RUNNER_TEMP/venv/bin/python" -m webapp.main &',
                   ".venv/bin/python -m webapp.main"):
         assert POINT_D_ENTREE.search(forme), f"forme non reconnue : {forme!r}"
+
+
+def test_aucun_fichier_du_depot_n_appelle_uvicorn_directement():
+    """Les deux relectures du lot 0.5.0 ont trouvé cinq lanceurs que la liste ci-dessus ne
+    portait pas (`install.sh`, deux scripts de démonstration, `webapp/README.md`, la docstring
+    du point d'entrée) : le balayage porte sur tout le dépôt, la liste ne sert plus qu'au témoin."""
+    r = subprocess.run(["git", "ls-files", "-z"], cwd=RACINE, capture_output=True, check=False)
+    assert r.returncode == 0, "git ls-files a échoué : le balayage n'a pas eu lieu"
+    fichiers = [f for f in r.stdout.decode().split("\0") if f and f not in HORS_BALAYAGE]
+    assert len(fichiers) > 100, f"{len(fichiers)} fichiers balayés : ce n'est pas le dépôt"
+    fautifs = []
+    for rel in fichiers:
+        try:
+            texte = (RACINE / rel).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):
+            continue
+        fautifs += [f"{rel} : {m}" for m in UVICORN_NU.findall(texte)]
+    assert not fautifs, "uvicorn lancé sans le point d'entrée :\n" + "\n".join(fautifs)

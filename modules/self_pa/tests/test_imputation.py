@@ -372,3 +372,15 @@ def test_un_avoir_sur_une_facture_recue_qui_le_couvre_est_propose():
     f = avoir()
     assert controler(f, lambda *_: _recue()) == []
     assert proposer(f, "6012", lambda *_: _recue()).lignes
+
+
+def test_un_avoir_aux_montants_negatifs_s_ecrit_en_montants_positifs():
+    """Le sens d'une écriture est porté par le couple débit/crédit, jamais par un signe : un
+    380 négatif s'écrit comme un 381 positif."""
+    f = facture(type_code="380", ht="-100.00", tva="-20.00", ttc="-120.00",
+                facture_initiale="FA-2026-0101", ventilation=False)
+    lignes = proposer(f, "6012").lignes
+    assert lignes, "rien de proposé"
+    ligne = lignes[0]
+    assert (ligne.montant_ht, ligne.montant_tva, ligne.montant_ttc) == \
+        (Decimal("100.00"), Decimal("20.00"), Decimal("120.00"))

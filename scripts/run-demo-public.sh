@@ -30,7 +30,5 @@ echo " Boutons démo : ACTIFS"
 echo "==========================================="
 echo ""
 
-exec .venv/bin/uvicorn webapp.main:app \
-    --host "$SELFFARM_HOST" \
-    --port "$SELFFARM_PORT" \
-    --reload
+# Le point d'entrée, pas uvicorn : c'est lui qui juge l'écoute et n'en croit aucun en-tête de relais.
+SELFFARM_RELOAD=1 exec .venv/bin/python -m webapp.main

@@ -3,7 +3,7 @@ SelfFarm-Lite webapp — point d'entrée FastAPI.
 
 Lancement :
     cd selffarm-lite
-    PYTHONPATH=modules:. .venv/bin/uvicorn webapp.main:app --reload --port 8001
+    PYTHONPATH=modules:. SELFFARM_RELOAD=1 .venv/bin/python -m webapp.main
 
 Puis http://localhost:8001
 """
@@ -396,13 +396,23 @@ def main_cli():
 
     import uvicorn
     hote = os.environ.get("SELFFARM_HOST", "127.0.0.1")
-    port = int(os.environ.get("SELFFARM_PORT", "8001"))
+    port_lu = os.environ.get("SELFFARM_PORT", "8001").strip()
+    if not port_lu.isdigit() or not 1 <= int(port_lu) <= 65535:
+        raise SystemExit(f"Refus de démarrer : SELFFARM_PORT={port_lu!r} n'est pas un port (un nombre "
+                         "de 1 à 65535).")
+    port = int(port_lu)
     situation = selffarm_env.situation()
     # La déclaration de conteneur vaut déclaration de situation : dans un conteneur, écouter
     # largement est la règle, et ce qui ferme est la publication du port côté hôte. Sans cette
     # exception, l'image officielle — qui pose SELFFARM_HOST=0.0.0.0 et SELFFARM_CONTENEUR=1 —
-    # refuserait de démarrer. Elle n'est honorée qu'en situation locale, comme dans la garde.
-    conteneur = bool(os.environ.get("SELFFARM_CONTENEUR"))
+    # refuserait de démarrer. Elle est lue comme la garde la lit — même vocabulaire fermé,
+    # honorée en situation locale seulement : lue par `bool()`, `SELFFARM_CONTENEUR=0` levait le
+    # refus de démarrer, et une déclaration héritée taisait l'avertissement du réseau.
+    conteneur = selffarm_env.conteneur() and situation == "local"
+    for nom in selffarm_env.noms():
+        if ":" in nom or "/" in nom:
+            print(f"  ⚠  SELFFARM_NOMS : « {nom} » porte un port ou un schéma. Déclare le nom seul "
+                  "(ferme.example.fr) : sous cette forme, aucune requête ne lui correspond.", flush=True)
     try:
         large = not ipaddress.ip_address(hote).is_loopback
     except ValueError:
@@ -436,7 +446,7 @@ def main_cli():
         "webapp.main:app",
         host=hote,
         port=port,
-        reload=bool(os.environ.get("SELFFARM_RELOAD")),
+        reload=os.environ.get("SELFFARM_RELOAD", "").strip().lower() in ("1", "oui", "true", "yes"),
         # Aucun en-tête de relais n'est cru : « qui parle » se lit sur la connexion.
         proxy_headers=False,
     )

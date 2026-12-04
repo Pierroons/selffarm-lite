@@ -245,7 +245,9 @@ class Garde:
 
 
 async def _refuser(send, verdict: Verdict) -> None:
-    aide = {403: "\nSur la machine où tourne SelfFarm, ouvre l'adresse http://localhost suivie du port.",
+    aide = {403: "\nSur la machine où tourne SelfFarm, ouvre l'adresse http://localhost suivie du port."
+                 "\nDerrière un frontal : déclare le nom public dans SELFFARM_NOMS, et fais transmettre ce "
+                 "nom par le frontal (Host).",
             421: "\nSi c'est le nom sous lequel tu sers SelfFarm, déclare-le dans SELFFARM_NOMS."
             }.get(verdict.statut, "")
     corps = f"Refusé : {verdict.motif}.{aide}\n".encode()

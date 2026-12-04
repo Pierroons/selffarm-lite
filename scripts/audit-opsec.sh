@@ -284,13 +284,14 @@ if [ "$MODE" = "message" ]; then
     echo "  Le contrôle n'a pas eu lieu — ce n'est pas un message sans motif."
     exit 2
   fi
-  # Tout le fichier est examiné, sauf ce qui suit la coupure que git ajoute en mode
-  # verbose : au-delà, il ne garde rien. Les lignes `#` ne sont PAS écartées — c'était
-  # le trou : `git commit -m "#42 <motif>"` passait, et git garde cette ligne dans
-  # l'historique (mesuré le 30/11/2026, `git log` rend bien `#42 …`). Un motif trouvé
-  # dans une ligne de commentaire peut venir du bloc d'aide de git, qui nomme les
-  # fichiers et la branche : le refus le dit, pour qu'on sache où regarder.
-  CORPS=$(sed '/^# -\+ >8 -\+$/,$d' "$MSGFILE")
+  # Tout le fichier est examiné, ligne de coupure comprise. Git ne coupe à `# --- >8 ---`
+  # qu'en nettoyage « scissors » (éditeur en mode verbose) ; un message passé par `-m` la
+  # garde, et ce qui la suit entre dans l'historique — mesuré par les deux relectures du lot
+  # 0.5.0 : couper ici laissait passer le motif. Les lignes `#` ne sont pas écartées non plus :
+  # `git commit -m "#42 <motif>"` garde cette ligne (mesuré le 30/11/2026). Un motif trouvé
+  # dans une ligne de commentaire ou sous la coupure peut venir du bloc d'aide ou du diff que
+  # git y place : le refus le dit, pour qu'on sache où regarder.
+  CORPS=$(cat -- "$MSGFILE")
   rc=$?
   if [ "$rc" -ne 0 ]; then
     red "✗ La lecture du message a échoué (code $rc) : $MSGFILE"
@@ -310,6 +311,11 @@ if [ "$MODE" = "message" ]; then
         case "$ligne" in \#*) continue ;; esac
         if cherche "$m" < <(printf '%s\n' "$ligne"); then hors_commentaire=oui; break; fi
       done < <(printf '%s\n' "$CORPS")
+      if ! cherche "$m" < <(sed '/^# -\+ >8 -\+$/,$d' "$MSGFILE"); then
+        echo "   Le motif n'apparaît que sous une ligne de coupure (« >8 »). En mode verbose, git"
+        echo "   retire ce qui la suit, souvent le diff ; avec -m, il le garde dans l'historique."
+        echo ""
+      fi
       if [ "$hors_commentaire" = non ]; then
         echo "   Le motif n'apparaît que dans une ligne de commentaire. Si c'est le bloc"
         echo "   d'aide de git, il vient d'un NOM DE FICHIER ou de la branche — à corriger"

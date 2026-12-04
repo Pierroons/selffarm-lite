@@ -795,3 +795,38 @@ def test_une_fiche_de_la_0_4_17_n_est_pas_purgee(telephone, client):
     _presente(telephone)
 
     assert "ancienne" in devices.load_devices()
+
+
+# ── Ce qu'aucun banc ne tenait (mutants survivants des deux relectures du lot 0.5.0) ─
+
+def test_la_page_redemande_la_liste_toutes_les_trois_secondes(client, pc):
+    page = client.get("/pos/coffre/appairer").text
+    assert 'hx-get="/pos/coffre/appareils"' in page and 'hx-trigger="every 3s"' in page
+
+
+def test_un_appareil_confirme_n_a_plus_de_bouton_de_confirmation(telephone, client):
+    appareil, _, _ = _presente(telephone)
+    cible = f"/pos/coffre/appareils/{appareil}/confirmer"
+    assert cible in client.get("/pos/coffre/appareils").text, "témoin : le bouton n'apparaît jamais"
+    client.post(cible)
+    assert cible not in client.get("/pos/coffre/appareils").text
+
+
+@pytest.mark.parametrize("appareil, ouvert, reconnu", [
+    ("a" * 100, "o" * 40, True), ("a" * 101, "o", False), ("a", "o" * 41, False)])
+def test_l_origine_d_un_marche_est_bornee(appareil, ouvert, reconnu):
+    marche = {"device_uuid": appareil, "session": {"started_at": ouvert}}
+    assert (route_pos._origine_du_marche(marche) is not None) is reconnu
+
+
+def test_le_depot_reconnait_l_appareil_avant_de_lire_le_corps(telephone, monkeypatch):
+    """Sans secret d'appareil, le corps annoncé — jusqu'à 8 Mio — n'est pas lu."""
+    lus = []
+
+    async def espion(request, plafond):
+        lus.append(plafond)
+        return {}
+
+    monkeypatch.setattr(route_pos, "_corps_json", espion)
+    r = telephone.post("/api/pos/marche", content=b"{}", headers={"Content-Type": "application/json"})
+    assert r.status_code == 401 and lus == []

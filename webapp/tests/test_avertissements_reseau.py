@@ -139,9 +139,11 @@ README = RACINE / "README.md"
 def test_le_readme_decrit_les_trois_situations():
     texte = _lit(README)
     for attendu in ("SELFFARM_SITUATION=reseau", "SELFFARM_SITUATION=relais", "SELFFARM_NOMS",
-                    "SELFFARM_CONTENEUR=1", "421", "seule caisse"):
+                    "SELFFARM_CONTENEUR=1", "421", "seule caisse", "proxy_set_header Host"):
         assert attendu in texte, f"le README ne dit plus : {attendu!r}"
     assert "lit et modifie ta compta" not in texte
+    # Faux sous un `Host` en adresse IP — mesuré par les deux relectures du lot 0.5.0.
+    assert "sans lui, chaque requête est" not in re.sub(r"\s+", " ", texte)
 
 
 # ── Ce que l'écouteur lit ───────────────────────────────────────────────────
@@ -165,3 +167,10 @@ def test_le_readme_ne_promet_pas_une_caisse_hors_ligne_qui_ne_se_rouvre_pas():
     texte = _lit(README)
     assert not re.search(r"hors[- ]ligne", texte, re.IGNORECASE), "le README promet une caisse hors ligne"
     assert texte.count("tant que sa page reste ouverte") == 2, "les deux descriptions de la caisse portent la condition"
+
+
+def test_serve_lan_vide_une_declaration_de_conteneur_heritee():
+    """`serve-lan.sh` déclare `reseau` : une `SELFFARM_CONTENEUR=1` héritée du shell ferait
+    annoncer « dans un conteneur » au démarrage (mutant survivant de la relecture Mythos)."""
+    assert re.search(r"^\s*SELFFARM_CONTENEUR=\s*\\$", _lit(SERVE_LAN), re.MULTILINE), \
+        "serve-lan.sh ne vide plus SELFFARM_CONTENEUR"

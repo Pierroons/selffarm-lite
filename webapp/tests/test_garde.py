@@ -580,7 +580,8 @@ def test_le_refus_421_nomme_ce_qu_il_faut_declarer():
     assert b"SELFFARM_NOMS" in envoyes[1]["body"]
 
 
-@pytest.mark.parametrize("valeur, attendu", [("", "False"), ("1", "True")])
+@pytest.mark.parametrize("valeur, attendu", [("", "False"), ("1", "True"), ("oui", "True"), ("0", "False"),
+                                              ("false", "False"), ("non", "False")])
 def test_le_rechargement_suit_sa_variable(valeur, attendu):
     """`serve-lan.sh` perd son `--reload` en passant par le point d'entrée : il le redemande
     par SELFFARM_RELOAD, et rien d'autre ne doit l'activer."""
@@ -636,3 +637,47 @@ def test_le_nom_0_0_0_0_designe_la_machine():
     v = garde.juger(situation="local", noms=NOMS, methode="GET", pair="127.0.0.1", serveur="127.0.0.1",
                     en_tetes={b"host": b"0.0.0.0:8001"}, conteneur=False, demo=False)
     assert v.statut == 200 and v.machine, v
+
+
+# ── Ce que le démarrage lit, par le vocabulaire de la garde ─────────────────
+# Mesuré par les deux relectures du lot 0.5.0 : `main_cli` lisait `SELFFARM_CONTENEUR` et
+# `SELFFARM_RELOAD` par `bool()` — `0`, `non`, `false` valaient « oui » —, plantait sur un port
+# mal formé, et se taisait sur un nom déclaré avec son port.
+
+@pytest.mark.parametrize("valeur", ["0", "non", "false", "2", "on"])
+def test_une_declaration_de_conteneur_hors_vocabulaire_ne_leve_pas_le_refus(valeur):
+    r = _demarre(SELFFARM_HOST="0.0.0.0", SELFFARM_CONTENEUR=valeur)
+    assert r.returncode != 0 and "LANCE" not in r.stdout, (valeur, r.stdout[-300:])
+
+
+def test_un_conteneur_herite_ne_tait_pas_l_avertissement_du_reseau():
+    r = _demarre(SELFFARM_HOST="0.0.0.0", SELFFARM_SITUATION="reseau", SELFFARM_CONTENEUR="1")
+    assert "Pas de mot de passe" in r.stdout and "dans un conteneur" not in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("port", ["abc", "0", "70000", "80 01"])
+def test_un_port_mal_forme_refuse_de_demarrer_en_le_disant(port):
+    r = _demarre(SELFFARM_PORT=port)
+    assert r.returncode != 0 and "n'est pas un port" in r.stderr and "Traceback" not in r.stderr, r.stderr[-300:]
+
+
+@pytest.mark.parametrize("nom", ["ferme.example.fr:443", "https://ferme.example.fr"])
+def test_un_nom_declare_avec_port_ou_schema_est_signale(nom):
+    r = _demarre(SELFFARM_HOST="0.0.0.0", SELFFARM_SITUATION="relais", SELFFARM_NOMS=nom)
+    assert "porte un port ou un schéma" in r.stdout, r.stdout
+
+
+def test_un_nom_declare_seul_n_est_pas_signale():
+    r = _demarre(SELFFARM_HOST="0.0.0.0", SELFFARM_SITUATION="relais", SELFFARM_NOMS="ferme.example.fr")
+    assert "porte un port" not in r.stdout
+
+
+def test_l_aide_du_403_nomme_la_declaration_d_un_frontal():
+    """Derrière un frontal qui transmet une adresse IP, les écritures tombent en 403 : l'aide
+    doit nommer `SELFFARM_NOMS`, ce qu'elle ne faisait pas (renvoi croisé du lot 0.5.0)."""
+    scope = {**_scope("http"), "method": "POST",
+             "headers": [(b"host", ICI.encode()), (b"origin", b"https://ailleurs.invalid")]}
+    import asyncio
+    _, envoyes = asyncio.run(_joue(scope))
+    assert envoyes[0]["status"] == 403
+    assert b"SELFFARM_NOMS" in envoyes[1]["body"]

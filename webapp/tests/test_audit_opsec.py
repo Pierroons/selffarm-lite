@@ -219,15 +219,33 @@ def test_un_motif_dans_une_ligne_de_commentaire_bloque(depot, tmp_path):
     assert _audit(d, motifs, "--message", str(message)).returncode == 1
 
 
-def test_ce_que_git_jette_apres_la_coupure_n_est_pas_examine(depot, tmp_path):
-    """En mode verbose, git ajoute le diff après `>8` et n'en garde rien : un motif
-    qui n'y est que là ne part pas dans l'historique, et ne doit pas bloquer."""
+def test_ce_qui_suit_une_ligne_de_coupure_est_examine(depot, tmp_path):
+    """Git ne coupe à `>8` qu'en mode verbose ; un message passé par `-m` garde la ligne et ce
+    qui la suit. Couper ici laissait le motif entrer dans l'historique — mesuré par les deux
+    relectures du lot 0.5.0 (avant : rc 1 ; après la coupure : rc 0)."""
     d, motifs, _ = depot
     message = tmp_path / "msg.txt"
     message.write_text(
         "un message propre\n\n"
         "# ------------------------ >8 ------------------------\n"
-        "motif-temoin-zeta dans le diff que git jettera\n"
+        "motif-temoin-zeta sous la coupure\n"
     )
 
-    assert _audit(d, motifs, "--message", str(message)).returncode == 0
+    r = _audit(d, motifs, "--message", str(message))
+
+    assert r.returncode == 1, "un motif sous la coupure passe"
+    assert "sous une ligne de coupure" in r.stdout
+
+
+def test_git_garde_ce_qui_suit_la_coupure_d_un_message_passe_par_m(tmp_path):
+    """Le fait sur lequel repose le banc précédent, rejoué sur un vrai git."""
+    import subprocess
+    jetable = tmp_path / "jetable"
+    git = ["git", "-C", str(jetable), "-c", "core.hooksPath=/dev/null", "-c", "user.name=essai",
+           "-c", "user.email=essai@example.invalid"]
+    subprocess.run(["git", "init", "-q", str(jetable)], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "titre",
+                    "-m", "# ------------------------ >8 ------------------------", "-m", "suite gardée"],
+                   check=True)
+    corps = subprocess.run([*git, "log", "-1", "--format=%B"], capture_output=True, text=True, check=True).stdout
+    assert "suite gardée" in corps

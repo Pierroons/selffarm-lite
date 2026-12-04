@@ -229,3 +229,11 @@ def test_un_compteur_indisponible_n_emet_rien_au_lieu_de_tirer_un_numero(client,
     monkeypatch.setattr(storage, "next_numero_facture", indisponible)
     r = creer(client)
     assert r.status_code == 503 and "aucun numéro n'est consommé" in r.text
+
+
+def test_l_ecriture_porte_le_code_de_type_du_document(client):
+    import json
+    r, _ = avoir_sur_une_facture(client)
+    facture = creer(client)
+    assert json.loads(_ecriture(_numero(r), "7011")["metadata_json"])["type_code"] == "381"
+    assert json.loads(_ecriture(_numero(facture), "7011")["metadata_json"])["type_code"] == "380"
