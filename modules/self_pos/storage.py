@@ -11,7 +11,8 @@ import logging
 import math
 from typing import Any
 
-from self_agri_book.storage import _conn, init_db
+import selffarm_env
+from self_agri_book.storage import PlafondDemonstration, _conn, init_db
 
 log = logging.getLogger(__name__)
 
@@ -224,6 +225,36 @@ def list_ventes(session_id: int) -> list[dict[str, Any]]:
 TOTAL_VENTE_MAX = 1_000_000.0
 
 
+# En démonstration, la caisse est ouverte à l'anonyme. Le plafond des écritures comptables de
+# `self_agri_book` ne porte pas sur les ventes : la relecture croisée du lot 0.5.0 a mesuré
+# 2 500 ventes écrites dans `pos_vente` alors que ce plafond refusait déjà la clôture de la
+# session. Le contrôle est ici, où toute vente passe — y compris celles d'un marché importé.
+VENTES_DEMO_MAX = 2000
+
+
+def _nb_ventes() -> int:
+    with _conn() as c:
+        return c.execute("SELECT COUNT(*) FROM pos_vente").fetchone()[0]
+
+
+def _refuser_au_dela_du_plafond_ventes() -> None:
+    """En démonstration, lève si le plafond de ventes est atteint — ou si le compte n'est pas
+    mesurable : un contrôle qui n'a pas eu lieu ne vaut pas une autorisation."""
+    if not selffarm_env.est_demo():
+        return
+    try:
+        nb = _nb_ventes()
+    except Exception:
+        log.warning("Démonstration : plafond de ventes non mesurable, aucune vente", exc_info=True)
+        raise PlafondDemonstration("La démonstration n'a pas pu compter ses ventes : rien "
+                                   "n'a été écrit.") from None
+    if nb >= VENTES_DEMO_MAX:
+        log.info("Démonstration : %d ventes, plafond de %d atteint, aucune vente",
+                 nb, VENTES_DEMO_MAX)
+        raise PlafondDemonstration(f"La démonstration a atteint son plafond de {VENTES_DEMO_MAX} "
+                                   "ventes : rien n'a été écrit.")
+
+
 def save_vente(
     session_id: int,
     lignes: list[dict[str, Any]],
@@ -244,6 +275,8 @@ def save_vente(
     if isinstance(total_ttc, bool) or not isinstance(total_ttc, (int, float)) \
             or not math.isfinite(total_ttc) or not 0 <= total_ttc <= TOTAL_VENTE_MAX:
         raise ValueError(f"total_ttc attendu entre 0 et {TOTAL_VENTE_MAX:.0f}")
+
+    _refuser_au_dela_du_plafond_ventes()
 
     session = get_session(session_id)
     if not session:

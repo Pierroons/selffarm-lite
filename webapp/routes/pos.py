@@ -70,6 +70,12 @@ log = logging.getLogger(__name__)
 # Un export de marché tient en quelques dizaines de kilo-octets.
 IMPORT_MARCHE_MAX = 8 * 1024 * 1024
 
+# L'envoi de la file hors-ligne de la caisse. La borne du nombre de ventes tient le coût de
+# l'écriture, celle du corps tient ce qui est lu : les deux sont nécessaires, un corps court
+# pouvant porter des milliers de ventes minimales (9 Kio pour 3 000).
+SYNC_CAISSE_MAX = 1024 * 1024
+SYNC_VENTES_MAX = 2000
+
 router = APIRouter(tags=["pos"])
 # Les routes du TÉLÉPHONE. Elles seules composent l'application que le réseau reçoit
 # (`webapp/main.py`, `app_telephone`) : une route inscrite sur `router` n'existe pas pour
@@ -327,22 +333,44 @@ async def pos_session_cloturer(session_id: int):
 
 @router.post("/api/pos/sessions/{session_id}/sync")
 async def api_pos_sync(session_id: int, request: Request):
-    """Reçoit un batch de ventes offline en JSON. Idempotent via offline_uuid."""
-    try:
-        body = await request.json()
-    except json.JSONDecodeError:
-        raise HTTPException(status_code=400, detail="Body JSON invalide")
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="Objet JSON attendu")
-    ventes_payload = body.get("ventes", [])
+    """Reçoit un lot de ventes hors-ligne de la caisse, en JSON. Idempotent par `offline_uuid`.
+
+    Le corps est borné et lu par `_corps_json`, et les ventes s'écrivent dans un fil. La route
+    lisait tout un corps sans plafond et appelait `save_vente` depuis la boucle du serveur ;
+    mesuré par la relecture croisée du lot 0.5.0, sur la démonstration publique où elle est
+    servie à l'anonyme : le gel est linéaire dès la première vente, environ 9 ms chacune —
+    1 000 ventes (3 Kio de corps) tenaient le serveur 8,66 s et 3 000 (9 Kio) 27,1 s, le
+    `/healthz` d'un autre visiteur attendant autant ; un corps de 64 Mio était lu en entier
+    (pic mémoire de 90 à 350 Mio). Le nombre de ventes par envoi est borné, et le plafond de
+    démonstration porte désormais aussi sur les ventes (`self_pos.storage`) : il ne couvrait
+    que les écritures comptables, et 2 500 ventes s'écrivaient après son refus."""
+    donnees = await _corps_json(request, SYNC_CAISSE_MAX)
+    ventes_payload = donnees.get("ventes", [])
     if not isinstance(ventes_payload, list):
         raise HTTPException(status_code=400, detail="Champ 'ventes' attendu en liste")
+    if len(ventes_payload) > SYNC_VENTES_MAX:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Au plus {SYNC_VENTES_MAX} ventes par envoi : découpe la file.",
+            headers=_FERMER,
+        )
+    return await run_in_threadpool(_ecrire_les_ventes_hors_ligne, session_id, ventes_payload)
 
+
+def _ecrire_les_ventes_hors_ligne(session_id: int, ventes_payload: list) -> JSONResponse:
+    """Les ventes d'un envoi, écrites hors de la boucle du serveur.
+
+    Chaque erreur dit si elle est `definitif`. Une vente que sa forme condamne ne sera jamais
+    écrite : la caisse doit la retirer de sa file. Une base occupée ou un plafond atteint sont
+    transitoires : la file doit alors être gardée. Sans cette distinction, garder la file sur
+    tout refus aurait remplacé la perte des ventes par une caisse qui réessaie sans fin une
+    vente illisible."""
     results: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     for v in ventes_payload:
         if not isinstance(v, dict):
-            errors.append({"offline_uuid": None, "error": "vente illisible : objet attendu"})
+            errors.append({"offline_uuid": None, "error": "vente illisible : objet attendu",
+                           "definitif": True})
             continue
         try:
             saved = save_vente(
@@ -355,8 +383,21 @@ async def api_pos_sync(session_id: int, request: Request):
                 offline_uuid=v.get("offline_uuid"),
             )
             results.append({"offline_uuid": v.get("offline_uuid"), "id": saved.get("id"), "ok": True})
+        except ValueError as e:
+            # Validation : la forme de la vente la condamne, la réessayer ne changera rien.
+            errors.append({"offline_uuid": v.get("offline_uuid"), "error": str(e),
+                           "definitif": True})
         except Exception as e:
-            errors.append({"offline_uuid": v.get("offline_uuid"), "error": str(e)})
+            errors.append({"offline_uuid": v.get("offline_uuid"), "error": str(e),
+                           "definitif": False})
+    if not results and any(not e.get("definitif") for e in errors):
+        # Rien n'a été écrit, et au moins un refus peut encore réussir : la réponse doit le
+        # dire par son statut. La caisse ne garde sa file que sur une réponse refusée — sous
+        # un 200 elle la jetait, et les ventes qu'une base occupée venait de refuser étaient
+        # perdues.
+        return JSONResponse(
+            {"results": results, "errors": errors, "count": 0}, status_code=409,
+        )
     return JSONResponse({"results": results, "errors": errors, "count": len(results)})
 
 

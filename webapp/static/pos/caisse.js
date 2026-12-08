@@ -204,11 +204,29 @@ async function flushOfflineQueue() {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ventes: queue})
     });
-    if (r.ok) {
-      localStorage.removeItem(key);
-      console.info('[POS] Queue offline vidée');
+    // Ne retirer de la file que les ventes dont le PC confirme l'écriture. La file entière
+    // était jetée sur une réponse acceptée : les ventes qu'une base occupée avait refusées,
+    // rendues dans `errors`, disparaissaient avec elle.
+    const data = r.ok ? await r.json().catch(() => null) : null;
+    if (data) {
+      // Retirer ce que le PC a écrit, et ce qu'il refuse définitivement : garder une vente
+      // que sa forme condamne ferait réessayer la caisse sans fin.
+      const soldees = new Set([
+        ...(data.results || []).map(x => x.offline_uuid),
+        ...(data.errors || []).filter(x => x.definitif).map(x => x.offline_uuid),
+      ]);
+      const restant = queue.filter(v => !soldees.has(v.offline_uuid));
+      if (restant.length) {
+        localStorage.setItem(key, JSON.stringify(restant));
+        console.warn(`[POS] ${restant.length} vente(s) non écrite(s), gardées en file`);
+      } else {
+        localStorage.removeItem(key);
+        console.info('[POS] Queue offline vidée');
+      }
       // Rafraîchit la page pour voir les ventes synchronisées
       setTimeout(() => location.reload(), 800);
+    } else {
+      console.warn(`[POS] Flush refusé (${r.status}) : la file est gardée`);
     }
   } catch (err) {
     console.warn('[POS] Flush queue échec :', err);
