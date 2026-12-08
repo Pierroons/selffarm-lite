@@ -429,6 +429,23 @@ def transaction():
 
 
 @contextmanager
+def _verrou_ecriture():
+    """Le verrou d'écriture de la base, pris ici si ce fil ne le tient pas déjà.
+
+    Une séquence qui lit la base puis écrit d'après ce qu'elle a lu doit tenir sous un
+    seul verrou. Sans cela, une transaction voisine valide entre la lecture et
+    l'écriture, et ce qui s'écrit répond à un état qui n'existe plus : une écriture
+    insérée pendant l'import d'un marché portait le `hash_previous` de l'avant-dernière
+    écriture, et la chaîne de l'article 289-VII était rompue sans retour.
+    """
+    if getattr(_fil, "conn", None) is not None:
+        yield
+        return
+    with transaction():
+        yield
+
+
+@contextmanager
 def _sur(conn: sqlite3.Connection | None):
     """La connexion fournie, ou à défaut une connexion à la base de l'app."""
     if conn is not None:
@@ -808,69 +825,72 @@ def save_ecriture(
         if valeur is not None:
             montant_valide(valeur, nom)
     init_db()
-    # Dédup : si source_module+source_id déjà présent, retourne l'existant
-    if not allow_duplicate and source_module and source_id:
-        existing = find_ecriture_by_source(source_module, source_id)
-        if existing:
-            log.info(
-                "Écriture déjà présente pour source %s/%s (id=#%d) — dédup appliquée",
-                source_module, source_id, existing["id"],
+    # Lire puis écrire sous le même verrou : le dédoublonnage par source, le plafond
+    # et le hash de la dernière écriture sont tous lus avant d'insérer d'après eux.
+    with _verrou_ecriture():
+        # Dédup : si source_module+source_id déjà présent, retourne l'existant
+        if not allow_duplicate and source_module and source_id:
+            existing = find_ecriture_by_source(source_module, source_id)
+            if existing:
+                log.info(
+                    "Écriture déjà présente pour source %s/%s (id=#%d) — dédup appliquée",
+                    source_module, source_id, existing["id"],
+                )
+                return existing["id"], False
+        _refuser_au_dela_du_plafond()
+
+        # Calcul du hash chaîne — payload canonical = données fonctionnelles, pas l'id
+        hash_previous = _last_hash_chain()
+        payload = {
+            "date_operation": date_operation.isoformat(),
+            "journal": journal,
+            "numero_piece": numero_piece,
+            "libelle": libelle,
+            "compte_debit": compte_debit,
+            "compte_credit": compte_credit,
+            "montant_ht": str(montant_ht) if montant_ht is not None else None,
+            "montant_tva": str(montant_tva) if montant_tva is not None else None,
+            "montant_ttc": str(montant_ttc),
+            "source_module": source_module,
+            "source_id": source_id,
+            "metadata_json": metadata_json,
+            "hash_previous": hash_previous,
+        }
+        hash_data = _compute_hash_data(payload)
+        locked_at = datetime.now().isoformat() if locked else None
+
+        with _conn() as c:
+            cur = c.execute(
+                """
+                INSERT INTO ecritures_comptables
+                    (date_operation, journal, numero_piece, libelle,
+                     compte_debit, compte_credit,
+                     montant_ht, montant_tva, montant_ttc,
+                     source_module, source_id, metadata_json,
+                     hash_data, hash_previous, hash_pdf, locked, locked_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    date_operation.isoformat(),
+                    journal,
+                    numero_piece,
+                    libelle,
+                    compte_debit,
+                    compte_credit,
+                    str(montant_ht) if montant_ht is not None else None,
+                    str(montant_tva) if montant_tva is not None else None,
+                    str(montant_ttc),
+                    source_module,
+                    source_id,
+                    metadata_json,
+                    hash_data,
+                    hash_previous,
+                    hash_pdf,
+                    1 if locked else 0,
+                    locked_at,
+                ),
             )
-            return existing["id"], False
-    _refuser_au_dela_du_plafond()
-
-    # Calcul du hash chaîne — payload canonical = données fonctionnelles, pas l'id
-    hash_previous = _last_hash_chain()
-    payload = {
-        "date_operation": date_operation.isoformat(),
-        "journal": journal,
-        "numero_piece": numero_piece,
-        "libelle": libelle,
-        "compte_debit": compte_debit,
-        "compte_credit": compte_credit,
-        "montant_ht": str(montant_ht) if montant_ht is not None else None,
-        "montant_tva": str(montant_tva) if montant_tva is not None else None,
-        "montant_ttc": str(montant_ttc),
-        "source_module": source_module,
-        "source_id": source_id,
-        "metadata_json": metadata_json,
-        "hash_previous": hash_previous,
-    }
-    hash_data = _compute_hash_data(payload)
-    locked_at = datetime.now().isoformat() if locked else None
-
-    with _conn() as c:
-        cur = c.execute(
-            """
-            INSERT INTO ecritures_comptables
-                (date_operation, journal, numero_piece, libelle,
-                 compte_debit, compte_credit,
-                 montant_ht, montant_tva, montant_ttc,
-                 source_module, source_id, metadata_json,
-                 hash_data, hash_previous, hash_pdf, locked, locked_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                date_operation.isoformat(),
-                journal,
-                numero_piece,
-                libelle,
-                compte_debit,
-                compte_credit,
-                str(montant_ht) if montant_ht is not None else None,
-                str(montant_tva) if montant_tva is not None else None,
-                str(montant_ttc),
-                source_module,
-                source_id,
-                metadata_json,
-                hash_data,
-                hash_previous,
-                hash_pdf,
-                1 if locked else 0,
-                locked_at,
-            ),
-        )
-        ecriture_id = cur.lastrowid
+            ecriture_id = cur.lastrowid
 
     write_audit(
         action="ecriture.create",
