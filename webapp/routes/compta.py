@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import secrets
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -933,10 +934,18 @@ _SAISIE_LABELS = {
 
 
 def _numero_piece(prefix: str) -> str:
-    """Numéro de pièce unique et lisible : M-VEN-20260727-1015-42."""
+    """Numéro de pièce unique et lisible : M-VEN-20260727-1015-a3f90c.
+
+    Le suffixe était tiré parmi 90 valeurs (`randint(10, 99)`) pour une minute et un
+    journal donnés, et la fonction était appelée deux fois dans la même saisie — une fois
+    pour le numéro de pièce, une fois dans la clé de source. Deux saisies de la même minute
+    partageaient donc leur clé une fois sur 90 : la seconde était rendue comme un doublon
+    par `save_ecriture` et n'était jamais écrite, sous une redirection « saisie=ok ».
+    Mesuré par la relecture croisée du lot 0.5.0 : 29 saisies perdues sur 82.
+    """
     from datetime import datetime
     now = datetime.now()
-    return f"M-{prefix}-{now:%Y%m%d-%H%M}-{random.randint(10, 99)}"
+    return f"M-{prefix}-{now:%Y%m%d-%H%M}-{secrets.token_hex(3)}"
 
 
 def _to_decimal(value: str | None, default: str = "0") -> Decimal:
@@ -1040,11 +1049,16 @@ async def compta_saisie_post(request: Request, type_saisie: str):
     if tiers:
         meta["tiers"] = tiers
 
+    # Un seul tirage : le numéro de pièce enregistré et la clé de source portent le même
+    # suffixe. Deux tirages donnaient deux suffixes différents, et la clé qui dédoublonne
+    # ne désignait pas la pièce écrite.
+    numero_piece = _numero_piece(journal)
+
     try:
-        eid, _created = save_ecriture(
+        eid, created = save_ecriture(
             date_operation=date_op,
             journal=journal,
-            numero_piece=_numero_piece(journal),
+            numero_piece=numero_piece,
             libelle=f"{libelle} — {tiers}" if tiers else libelle,
             compte_debit=compte_debit,
             compte_credit=compte_credit,
@@ -1052,10 +1066,18 @@ async def compta_saisie_post(request: Request, type_saisie: str):
             montant_ht=montant_ht,
             montant_tva=montant_tva,
             source_module="saisie_manuelle",
-            source_id=f"{type_saisie}-{_numero_piece(journal)}",
+            source_id=f"{type_saisie}-{numero_piece}",
             metadata_json=json.dumps(meta),
         )
     except Exception as exc:
         return _err(f"Enregistrement impossible : {exc}")
+
+    if not created:
+        # `save_ecriture` rend l'écriture déjà présente sans rien écrire. Dire « saisie=ok »
+        # dans ce cas est la panne mesurée : la saisie de l'exploitant disparaît en silence.
+        return _err(
+            "Cette saisie n'a pas été enregistrée : sa référence est déjà utilisée par une "
+            "autre écriture. Recommence la saisie."
+        )
 
     return RedirectResponse(url=f"/compta?saisie=ok&id={eid}", status_code=303)
