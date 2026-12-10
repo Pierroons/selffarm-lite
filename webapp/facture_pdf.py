@@ -8,10 +8,10 @@ aucune ressource (`rendu_pdf`).
 
 from __future__ import annotations
 
-import threading
 from pathlib import Path
 
-from fastapi.concurrency import run_in_threadpool
+import anyio
+import anyio.to_thread
 from jinja2 import Environment, FileSystemLoader
 from rendu_pdf import html_vers_pdf
 
@@ -27,18 +27,23 @@ def facture_pdf(data: dict) -> bytes:
     return html_vers_pdf(facture_html(data))
 
 
-# Deux rendus à la fois au plus, chacun hors de la boucle du serveur. Rendu dans la boucle, un
-# PDF la tenait le temps de sa fabrication : 30 requêtes anonymes à la démonstration tenaient
-# chaque autre visiteur à 2,8 s par requête (mesuré par une relecture du lot 0.5.0). Les rendus
-# en attente attendent dans leur fil, pas dans la boucle.
+# Deux rendus à la fois au plus, chacun hors de la boucle du serveur, et l'attente se fait
+# DANS la boucle, sur une réserve de fils à part.
+#
+# Rendu dans la boucle, un PDF la tenait le temps de sa fabrication : 30 requêtes anonymes à
+# la démonstration tenaient chaque autre visiteur à 2,8 s par requête. Un sémaphore pris à
+# l'intérieur du fil n'a fait que déplacer la panne : chaque rendu en attente occupait un des
+# 40 fils de la réserve commune d'anyio, que prennent aussi les routes synchrones (`/healthz`)
+# et les fichiers statiques. La bascule est à 40 exactement, prouvée en réglant la réserve à
+# 10 : 39 connexions ne coûtent rien, 40 font attendre `/healthz` 0,3 s, 120 le font attendre
+# 14 à 18 s (relecture croisée du lot 0.5.0, qui a aussi mesuré ce correctif-ci à 0,07 s pour
+# les mêmes 120 connexions).
+#
+# `CapacityLimiter` est la forme qu'emploie déjà la route du dossier DNJA, qui n'a jamais eu
+# ce défaut : l'attente est un `await`, et aucun fil n'est pris avant d'être utile.
 RENDUS_SIMULTANES = 2
-_rendus = threading.BoundedSemaphore(RENDUS_SIMULTANES)
-
-
-def _rendre(data: dict) -> bytes:
-    with _rendus:
-        return facture_pdf(data)
+RENDUS_PDF = anyio.CapacityLimiter(RENDUS_SIMULTANES)
 
 
 async def facture_pdf_hors_boucle(data: dict) -> bytes:
-    return await run_in_threadpool(_rendre, data)
+    return await anyio.to_thread.run_sync(lambda: facture_pdf(data), limiter=RENDUS_PDF)
