@@ -11,6 +11,7 @@ from pathlib import Path
 
 import selffarm_env
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 
@@ -346,27 +347,6 @@ def _hook_compta_vente(data: dict, pdf_bytes: bytes | None = None) -> tuple[int 
         nom_commercial = data["vendeur"]["nom_commercial"]
         hash_pdf = hashlib.sha256(pdf_bytes).hexdigest() if pdf_bytes else None
 
-        # Archivage du PDF émis (conformité conservation 10 ans + inclus au backup).
-        # Ne JAMAIS écraser un PDF déjà archivé → préserve le document original signé.
-        # Pas en démonstration : n'importe quel visiteur y émet une facture, et chaque PDF
-        # resterait sur le disque de l'instance publique.
-        if pdf_bytes and numero and not selffarm_env.est_demo():
-            try:
-                # Le dossier que la sauvegarde lit : avec une base placée ailleurs que le
-                # dossier de données, les PDF s'archivaient hors de toute sauvegarde.
-                from self_backup import factures_dir
-                fdir = factures_dir()
-                fdir.mkdir(parents=True, exist_ok=True)
-                safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in str(numero))
-                fpath = fdir / f"{safe}.pdf"
-                if not fpath.exists():
-                    fpath.write_bytes(pdf_bytes)
-            except Exception:
-                import logging
-                logging.getLogger("selffarm.invoice").warning(
-                    "Archivage PDF facture %s échoué — non bloquant", numero, exc_info=True
-                )
-
         # Ventilation par nature de vente : un compte PCG produit par groupe
         # (7011 végétal / 7012 animal / 7013 service). self_agri_book stocke une
         # écriture mono-compte → une écriture par compte crédit, source_id suffixé
@@ -418,11 +398,79 @@ def _hook_compta_vente(data: dict, pdf_bytes: bytes | None = None) -> tuple[int 
             if first_eid is None:
                 first_eid = eid
             created_any = created_any or created
+
+        # Archivage du PDF émis (conformité conservation 10 ans + inclus au backup), APRÈS les
+        # écritures : archivé avant, un PDF restait sur le disque pour un document dont
+        # l'écriture venait d'échouer ou d'être refusée.
+        # Ne JAMAIS écraser un PDF déjà archivé → préserve le document original signé.
+        # Pas en démonstration : n'importe quel visiteur y émet une facture, et chaque PDF
+        # resterait sur le disque de l'instance publique.
+        if pdf_bytes and numero and not selffarm_env.est_demo():
+            try:
+                # Le dossier que la sauvegarde lit : avec une base placée ailleurs que le
+                # dossier de données, les PDF s'archivaient hors de toute sauvegarde.
+                from self_backup import factures_dir
+                fdir = factures_dir()
+                fdir.mkdir(parents=True, exist_ok=True)
+                safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in str(numero))
+                fpath = fdir / f"{safe}.pdf"
+                if not fpath.exists():
+                    fpath.write_bytes(pdf_bytes)
+            except Exception:
+                import logging
+                logging.getLogger("selffarm.invoice").warning(
+                    "Archivage PDF facture %s échoué — non bloquant", numero, exc_info=True
+                )
+
         return first_eid, created_any
     except Exception as e:  # pragma: no cover
         import logging
         logging.getLogger("selffarm-webapp").warning("Hook compta vente KO : %s", e)
         return None, False
+
+
+def _ecrire_le_document_emis(
+    data: dict, pdf_bytes: bytes, est_avoir: bool, facture_initiale: str | None,
+    total_ttc: Decimal,
+) -> tuple[int | None, bool]:
+    """Le reste de la facture rectifiée, revérifié, et l'écriture — sous un seul verrou.
+
+    Le contrôle du reste était lu avant le rendu du PDF, qui rend la main : deux avoirs
+    envoyés ensemble passaient tous deux, et 2 400 € d'avoirs s'écrivaient sur une facture de
+    1 200 € (9 600 € à huit envois, mesuré par les deux relectures du lot 0.5.0 ; le renvoi
+    croisé a montré que deux avoirs passaient même l'un après l'autre avant ce lot, donc que
+    le contrôle d'alors ne fermait rien). Le même `await` laissait aussi un import prendre le
+    verrou : l'écriture de la facture échouait, `_hook_compta_vente` avalait l'exception, et
+    le document sortait numéroté, en PDF, archivé, absent des livres — 4 sur 5 mesuré.
+
+    Le contrôle d'avant le numéro est gardé : il refuse sans consommer la série. Celui-ci est
+    le filet de la course, et il consomme un numéro — un trou dans la séquence vaut mieux
+    qu'un avoir en trop, verrouillé.
+
+    En démonstration, un document rendu sans écriture est la propriété voulue au-delà du
+    plafond (`ECRITURES_DEMO_MAX`) : le refus ne vaut donc qu'ailleurs."""
+    from self_agri_book.storage import facture_emise, transaction
+
+    with transaction():
+        if est_avoir and facture_initiale:
+            initiale = facture_emise(facture_initiale)
+            if initiale is None:
+                raise HTTPException(status_code=409, detail=(
+                    f"« {facture_initiale} » n'est plus une facture émise par cette "
+                    "installation : rien n'a été émis."))
+            reste = initiale["ttc"] - initiale["avoirs_ttc"]
+            if total_ttc > reste:
+                raise HTTPException(status_code=409, detail=(
+                    f"Cet avoir ({total_ttc} € TTC) dépasse ce qui reste de la facture "
+                    f"{facture_initiale} : {reste} € — un autre avoir vient d'être émis "
+                    "dessus. Rien n'a été écrit, recommence avec le montant restant."))
+        ecriture_id, created = _hook_compta_vente(data, pdf_bytes=pdf_bytes)
+        if ecriture_id is None and not selffarm_env.est_demo():
+            raise HTTPException(status_code=503, detail=(
+                "L'écriture comptable de ce document n'a pas pu être enregistrée (la base est "
+                "peut-être occupée) : rien n'est émis, et le document n'est pas remis. "
+                "Réessaie dans un instant."))
+        return ecriture_id, created
 
 
 @router.get("/nouvelle", response_class=HTMLResponse)
@@ -636,7 +684,9 @@ async def invoice_creer(request: Request):
 
     pdf_bytes = await facture_pdf_hors_boucle(data)
 
-    ecriture_id, ecriture_created = _hook_compta_vente(data, pdf_bytes=pdf_bytes)
+    ecriture_id, ecriture_created = await run_in_threadpool(
+        _ecrire_le_document_emis, data, pdf_bytes, est_avoir, facture_initiale, total_ttc,
+    )
 
     filename = f"{numero}_{regime_key}.pdf"
     return Response(
